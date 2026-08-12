@@ -205,6 +205,18 @@ class EvalConfig:
     # no <pose> marker rendered, no values supplied. Distinct from the pose-* ablations,
     # which corrupt the values rather than removing the modality.
     no_pose_injection: bool = False
+    # CVAE checkpoints (docs/LATENT_RL.md in spatial_training). `mean` -- the backend default
+    # -- takes the prior's mean and is the PARITY arm: at init it is bit-identical to the
+    # deterministic model, so it is what a pre-latent checkpoint can be compared against.
+    # `sample` draws the intent `c ~ p(c|o)`, which is what an RL policy does. It is a flag
+    # rather than a property of the weights (unlike pose injection) because the SAME weights
+    # answer both ways, and the two results are indistinguishable once written to a results
+    # file -- so the run has to record which one it asked for.
+    latent_mode: Optional[str] = None
+    # Freeze the ODE base noise so execution is constant across decodes and only the intent
+    # varies: the actuator semantics RL runs under. Without it `--latent-mode sample` varies
+    # the intent and the flow noise together, which is reproducible but is not what RL does.
+    pin_flow_noise: Optional[int] = None
     stop_temperature: Optional[float] = None
     stop_threshold: Optional[float] = None
     stop_inference: Optional[str] = None
@@ -607,6 +619,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
                           "commute). Note this must act on the relative pose: rotating "
                           "the raw scene pose is algebraically cancelled by "
                           "relative_se2's re-anchoring and would be a silent no-op")
+    mdl.add_argument("--latent-mode", default=None, choices=("mean", "sample"),
+                     help="CVAE checkpoints only. 'mean' (the backend default) takes the "
+                          "prior's mean and is the PARITY arm -- bit-identical to the "
+                          "deterministic model at init, and what a pre-latent checkpoint "
+                          "is comparable against. 'sample' draws the intent c ~ p(c|o), "
+                          "which is what an RL policy does; it RAISES on a checkpoint with "
+                          "no latent rather than silently running the mean path")
+    mdl.add_argument("--pin-flow-noise", type=int, default=None,
+                     help="freeze the ODE base noise at this seed so execution is constant "
+                          "across decodes and only the intent varies -- the actuator "
+                          "semantics RL runs under. Without it --latent-mode sample varies "
+                          "the intent and the flow noise together")
     mdl.add_argument("--pose-foreign", default=None,
                      help="POSE-INFORMATION ABLATION: inject another episode's pose "
                           "sequence instead of the robot's, sampled per episode from "

@@ -325,4 +325,11 @@ def _stop_head_args(config: Any) -> Dict[str, Any]:
         args["anchor_offset"] = config.anchor_offset
     if getattr(config, "no_pose_injection", False):
         args["no_pose_injection"] = True
+    # CVAE checkpoints. Omitted unless set: `mean` is the backend default and is the parity
+    # path, so an ordinary run's command line is unchanged, while a sampled run is forced to
+    # say so on the command line and therefore in the recorded config.
+    if getattr(config, "latent_mode", None):
+        args["latent_mode"] = config.latent_mode
+    if getattr(config, "pin_flow_noise", None) is not None:
+        args["pin_flow_noise"] = config.pin_flow_noise
     return args

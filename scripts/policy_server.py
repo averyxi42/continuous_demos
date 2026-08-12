@@ -61,6 +61,18 @@ def main() -> None:
     parser.add_argument("--num-inference-steps", type=int, default=None,
                         help="Euler steps for the flow-matching head's ODE (flow_rollout); "
                              "unset means the checkpoint's own num_inference_steps")
+    parser.add_argument("--latent-mode", default=None,
+                        choices=("mean", "sample"),
+                        help="CVAE checkpoints only. 'mean' (default) is the parity path: "
+                             "the prior's mean, bit-identical to the deterministic model at "
+                             "init. 'sample' draws the intent, which is what an RL policy "
+                             "does; it RAISES on a checkpoint with no latent rather than "
+                             "silently giving the mean answer")
+    parser.add_argument("--pin-flow-noise", type=int, default=None,
+                        help="freeze the ODE base noise at this seed so execution is "
+                             "constant across decodes and only the intent varies -- the "
+                             "actuator semantics RL runs under. Without it, --latent-mode "
+                             "sample varies the intent and the flow noise together")
     parser.add_argument("--context-reset-every", type=int, default=None,
                         help="memory-length ablation: drop rollout history (KV cache and "
                              "visual dedup DB) every N policy steps, keeping the system "
@@ -163,6 +175,12 @@ def main() -> None:
         kwargs["disable_pose"] = True
     if args.anchor_offset:
         kwargs["anchor_offset"] = [float(v) for v in args.anchor_offset.split(",")]
+    # Omitted unless asked for, so a run predating the latent produces exactly the command
+    # line and the backend kwargs it always did.
+    if args.latent_mode:
+        kwargs["latent_mode"] = args.latent_mode
+    if args.pin_flow_noise is not None:
+        kwargs["pin_flow_noise"] = args.pin_flow_noise
     backend = build_backend(args.backend, **kwargs)
     print(backend.describe(), flush=True)
     serve(args.socket, backend)

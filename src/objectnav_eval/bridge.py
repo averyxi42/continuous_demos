@@ -800,6 +800,8 @@ class VectorRolloutBackend(PolicyBackend):
         goal_placement: Optional[str] = None,
         anchor_offset: Optional[Sequence[float]] = None,
         disable_pose: bool = False,
+        latent_mode: str = "mean",
+        pin_flow_noise: Optional[int] = None,
     ):
         from longnav.utils.vector_rollout import RolloutConfig, VectorRolloutPolicy
 
@@ -1309,8 +1311,17 @@ class FlowRolloutBackend(PolicyBackend):
         self._episode_count = 0
         # 0 = unlimited memory (production default); see _PeriodicContextReset.
         self._context = _PeriodicContextReset(context_reset_every)
+        # A CVAE checkpoint's latent. `mean` is the PARITY path -- the prior's mean, which
+        # at init is bit-identical to the deterministic model and is the arm to compare
+        # against a pre-latent checkpoint. `sample` draws the intent, which is what an RL
+        # policy does; `pin_flow_noise` then freezes the ODE base noise so only the intent
+        # varies, the actuator semantics RL runs under. Asking for `sample` from a
+        # checkpoint with no latent RAISES inside `load_flow_policy` rather than quietly
+        # returning the mean path -- the two results are indistinguishable once written out.
+        self.latent_mode = latent_mode
         self.policy = load_flow_policy(
-            ckpt, config, decode=decode, num_inference_steps=num_inference_steps
+            ckpt, config, decode=decode, num_inference_steps=num_inference_steps,
+            latent_mode=latent_mode, pin_flow_noise=pin_flow_noise,
         )
         # Read back off the codec rather than from the argument: None means "keep the
         # checkpoint's own", and the log has to state the value that actually ran.
@@ -1405,6 +1416,7 @@ class FlowRolloutBackend(PolicyBackend):
             f"{self.policy.describe()}\n"
             f"  [flow decode={self.decode} seed_base={self.seed} "
             f"n_ticks={model.decoder.n_ticks} {memory}]\n"
+            f"  [latent {getattr(self.policy.model.codec, 'describe', lambda: '?')()}]\n"
             f"  [flow ODE euler_steps={getattr(self, 'num_inference_steps', None)} "
             f"action_scales={scales}]\n"
             f"  [flow field d_model={cfg.get('d_model')} n_layers={cfg.get('n_layers')} "

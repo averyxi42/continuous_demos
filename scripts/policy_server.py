@@ -68,6 +68,9 @@ def main() -> None:
                              "init. 'sample' draws the intent, which is what an RL policy "
                              "does; it RAISES on a checkpoint with no latent rather than "
                              "silently giving the mean answer")
+    parser.add_argument("--latent-seed", type=int, default=None,
+                        help="separate seed for the c stream; --policy-seed then drives "
+                             "only the ODE base noise (common random numbers)")
     parser.add_argument("--pin-flow-noise", type=int, default=None,
                         help="freeze the ODE base noise at this seed so execution is "
                              "constant across decodes and only the intent varies -- the "
@@ -181,6 +184,8 @@ def main() -> None:
         kwargs["latent_mode"] = args.latent_mode
     if args.pin_flow_noise is not None:
         kwargs["pin_flow_noise"] = args.pin_flow_noise
+    if args.latent_seed is not None:
+        kwargs["latent_seed"] = args.latent_seed
     backend = build_backend(args.backend, **kwargs)
     print(backend.describe(), flush=True)
     serve(args.socket, backend)

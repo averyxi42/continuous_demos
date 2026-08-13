@@ -800,8 +800,6 @@ class VectorRolloutBackend(PolicyBackend):
         goal_placement: Optional[str] = None,
         anchor_offset: Optional[Sequence[float]] = None,
         disable_pose: bool = False,
-        latent_mode: str = "mean",
-        pin_flow_noise: Optional[int] = None,
     ):
         from longnav.utils.vector_rollout import RolloutConfig, VectorRolloutPolicy
 
@@ -1283,6 +1281,9 @@ class FlowRolloutBackend(PolicyBackend):
         goal_placement: Optional[str] = None,
         anchor_offset: Optional[Sequence[float]] = None,
         disable_pose: bool = False,
+        latent_mode: str = "mean",
+        pin_flow_noise: Optional[int] = None,
+        latent_seed: Optional[int] = None,
     ):
         # Checked before the imports, as on the AR backend: a bad decode rule should fail
         # the same way in any interpreter, not only in one that can load the checkpoint.
@@ -1301,6 +1302,13 @@ class FlowRolloutBackend(PolicyBackend):
         from longnav.utils.vector_rollout import RolloutConfig
 
         self._seed_sampling = seed_sampling
+        # COMMON RANDOM NUMBERS. With `latent_seed` set, `--policy-seed` drives the ODE
+        # base-noise stream (hold it common across runs) while this drives the `c`
+        # stream (vary it), so `z_0` contributes ZERO between-run variance without
+        # being pinned to one atypical draw.
+        from longnav.utils.flow_rollout import seed_latent
+        self._seed_latent = seed_latent
+        self.latent_seed = latent_seed
         config = RolloutConfig(
             device=device, merge_lora=merge_lora, max_context_tokens=max_context_tokens
         )
@@ -1348,6 +1356,13 @@ class FlowRolloutBackend(PolicyBackend):
         ``.codec`` is the VQ table and whose generator lives on ``.normalizer``.
         """
         self._seed_sampling(self.policy, int(seed))
+        # The latent stream, when it has been split off. Offset by the SAME episode counter
+        # so both streams advance together per episode; only their base seeds differ.
+        # Resolved with getattr: the tests stand a stub in for this backend that bypasses
+        # __init__, and it must keep behaving exactly as it did before the split existed.
+        latent_seed = getattr(self, "latent_seed", None)
+        if latent_seed is not None:
+            self._seed_latent(self.policy, int(latent_seed) + self._episode_count)
 
     def reset(self, goal_text: Optional[str]) -> None:
         self.policy.reset(**self._pose.reset_kwargs(goal_text))

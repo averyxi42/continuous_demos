@@ -332,4 +332,6 @@ def _stop_head_args(config: Any) -> Dict[str, Any]:
         args["latent_mode"] = config.latent_mode
     if getattr(config, "pin_flow_noise", None) is not None:
         args["pin_flow_noise"] = config.pin_flow_noise
+    if getattr(config, "latent_seed", None) is not None:
+        args["latent_seed"] = config.latent_seed
     return args

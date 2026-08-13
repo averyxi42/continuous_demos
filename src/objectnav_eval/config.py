@@ -217,6 +217,10 @@ class EvalConfig:
     # varies: the actuator semantics RL runs under. Without it `--latent-mode sample` varies
     # the intent and the flow noise together, which is reproducible but is not what RL does.
     pin_flow_noise: Optional[int] = None
+    # Split the latent stream from the ODE base-noise stream. With this set, --policy-seed
+    # drives `z_0` (hold it COMMON across runs) and this drives `c` (vary it), so `z_0`
+    # contributes zero between-run variance without being pinned to one atypical draw.
+    latent_seed: Optional[int] = None
     stop_temperature: Optional[float] = None
     stop_threshold: Optional[float] = None
     stop_inference: Optional[str] = None
@@ -626,6 +630,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
                           "is comparable against. 'sample' draws the intent c ~ p(c|o), "
                           "which is what an RL policy does; it RAISES on a checkpoint with "
                           "no latent rather than silently running the mean path")
+    mdl.add_argument("--latent-seed", type=int, default=None,
+                     help="separate seed for the latent (c) stream. --policy-seed then "
+                          "drives only the ODE base noise, so holding it common across runs "
+                          "while varying this one isolates c's contribution (common random "
+                          "numbers) without pinning z0 to a single slice")
     mdl.add_argument("--pin-flow-noise", type=int, default=None,
                      help="freeze the ODE base noise at this seed so execution is constant "
                           "across decodes and only the intent varies -- the actuator "

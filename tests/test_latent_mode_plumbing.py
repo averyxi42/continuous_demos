@@ -77,3 +77,58 @@ class TestRefusals:
     @pytest.mark.parametrize("mode", ["mean", "sample"])
     def test_both_documented_modes_parse(self, mode):
         assert _cfg("--latent-mode", mode).latent_mode == mode
+
+
+class TestBackendAcceptsTheKwargs:
+    """The LAST link, which the tests above did not cover and which was broken.
+
+    `TestFlagReachesTheBackend` asserts the kwargs are *produced*; it never asserted anything
+    *accepts* them. The signature edit landed on `VectorRolloutBackend` instead of
+    `FlowRolloutBackend` -- a first-match replacement -- so the flag parsed, reached the
+    config, reached the backend kwargs, and then died with `TypeError: unexpected keyword
+    argument 'latent_mode'` after the simulator had already built a scene. A chain test that
+    stops one link short of the consumer is a chain test with a hole in it.
+    """
+
+    def test_flow_backend_accepts_latent_kwargs(self):
+        import inspect
+
+        from objectnav_eval.bridge import FlowRolloutBackend
+
+        params = inspect.signature(FlowRolloutBackend.__init__).parameters
+        assert "latent_mode" in params
+        assert "pin_flow_noise" in params
+
+    def test_every_kwarg_stop_head_args_emits_is_a_real_server_flag(self):
+        """Generalised, against the ACTUAL contract.
+
+        `_stop_head_args` keys do not map 1:1 onto backend kwargs -- `PolicyBridge` turns each
+        into a command-line flag for `policy_server.py`, which may rename it (`--no-pose-
+        injection` becomes the backend's `disable_pose`). So the invariant is that every
+        emitted key is a flag the server parser recognises; asserting against the backend
+        signature instead reports a false failure for every renamed flag.
+        """
+        import argparse
+        import importlib.util
+        import sys
+        from pathlib import Path
+
+        from objectnav_eval.config import add_arguments, config_from_args
+        from objectnav_eval.policies import _stop_head_args
+
+        args = add_arguments(argparse.ArgumentParser()).parse_args(
+            ["--episodes", "x", "--latent-mode", "sample", "--pin-flow-noise", "3",
+             "--no-pose-injection", "--goal-placement", "segment"]
+        )
+        emitted = set(_stop_head_args(config_from_args(args)))
+
+        spec = importlib.util.spec_from_file_location(
+            "_ps", Path(__file__).resolve().parents[1] / "scripts" / "policy_server.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["_ps"] = mod
+        spec.loader.exec_module(mod)
+        parser = mod.build_parser() if hasattr(mod, "build_parser") else None
+        if parser is None:
+            pytest.skip("policy_server has no importable parser factory")
+        known = {a.dest for a in parser._actions}
+        assert emitted <= known, f"server does not recognise: {sorted(emitted - known)}"

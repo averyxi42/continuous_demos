@@ -149,9 +149,17 @@ class ObjectNavFileSource(EpisodeSource):
 
     name = "objectnav"
 
-    def __init__(self, path: str, allow_fallback: bool = True):
+    def __init__(self, path: str, allow_fallback: bool = True,
+                 scenes: Optional[Sequence[str]] = None):
         self.path = Path(path)
         self.allow_fallback = allow_fallback
+        # Parse-time scene filter, same contract as the sampled source's `scenes` below.
+        # The full HM3D train split is 133 MB gzipped over 80 shards and takes MINUTES to
+        # parse eagerly; a caller that already knows its scene set (an RL shard's uids name
+        # their scenes) must be able to skip the other shards entirely, not filter after
+        # paying for them. Occurrence counters (`seen`) stay per-shard-file, so uids of the
+        # loaded episodes are unchanged by filtering.
+        self.scenes = {s.strip() for s in scenes if s and s.strip()} if scenes else None
 
     def load(self) -> List[EvalEpisode]:
         from continuous_demos.objectnav_dataset import load_objectnav_episodes
@@ -159,6 +167,11 @@ class ObjectNavFileSource(EpisodeSource):
         out: List[EvalEpisode] = []
         seen: Dict[str, int] = defaultdict(int)
         for shard in shard_paths(self.path):
+            if self.scenes is not None:
+                stem = shard.name[: -len(".json.gz")] if shard.name.endswith(
+                    ".json.gz") else shard.stem
+                if stem not in self.scenes:
+                    continue
             for episode in load_objectnav_episodes(
                 str(shard), allow_fallback=self.allow_fallback
             ):

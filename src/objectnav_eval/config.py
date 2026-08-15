@@ -108,7 +108,12 @@ class EvalConfig:
     sensor_uuid: str = "color_sensor"
 
     # -- video --------------------------------------------------------------
-    record_video: bool = False
+    #: ON by default (2026-08-15). It was False, and metrics-only runs kept having to be
+    #: re-run purely to get video, because a completed run cannot be paired visually after
+    #: the fact -- the frames are simply gone. The recording cost is a few percent of a
+    #: run; re-running a 400-episode eval is 40 minutes of fleet. Opt out with
+    #: --no-record-video when the frames genuinely are not wanted (sweeps, smoke tests).
+    record_video: bool = True
     #: Draw the policy's commanded action chunk into each recorded frame. Default OFF, so
     #: an existing run's video is byte-identical to what it always was. It is a diagnostic
     #: and gates nothing: it shows what the model ASKED for next to where the robot went,
@@ -539,7 +544,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     run.add_argument("--sensor-uuid", default="color_sensor")
 
     vid = parser.add_argument_group("video")
-    vid.add_argument("--record-video", action="store_true",
+    vid.add_argument("--no-record-video", dest="record_video", action="store_false",
+                     help="skip video recording (recording is ON by default; a run "
+                          "without frames cannot be paired visually later without "
+                          "re-running it)")
+    vid.add_argument("--record-video", dest="record_video", action="store_true",
                      help="one MP4 per episode, one frame per control tick, so playback at "
                           "1/--dt fps is real time")
     vid.add_argument("--video-scale", type=float, default=1.0)

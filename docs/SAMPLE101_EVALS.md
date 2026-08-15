@@ -41,7 +41,8 @@ cd /Projects/habitat_physical_nav
   --success-distance 1.0 --distance-to VIEW_POINTS \
   --seed 0 --navmesh dataset --fresh-sim-per-episode \
   --auto-stop --auto-stop-delay <DELAY> \
-  --record-video --pid-preset baseline --keep-tracking-series
+  --pid-preset baseline --keep-tracking-series      # video records by DEFAULT;
+                                                   # --no-record-video to skip it
 ```
 
 The simulator (`vln`, habitat_sim) and the model (`longnav_vlm`, transformers +

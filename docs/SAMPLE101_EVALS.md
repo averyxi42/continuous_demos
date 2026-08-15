@@ -261,11 +261,20 @@ ref-KL measured not constrained; see spatial_training `docs/FLOW_SDE_RL.md`). Th
 training pool was `v1_train8x4` -- **24 episodes over 4 HM3D train scenes**, and the
 run's own "eval" is that same set, so these are the only held-out numbers it has.
 
-| checkpoint | RL delta norm | oracle_succ | oracle_spl | success | spl |
-|---|---|---|---|---|---|
-| SFT anchor (cotrain-v3 ck12000) | -- | 0.663 | 0.434 | -- | -- |
-| a09 ck55 | 0.011 | 0.663 | 0.397 | 0.554 | 0.225 |
-| **a09 ck303** | **0.024** | **0.713** | **0.456** | **0.584** | **0.270** |
+> **THESE TWO RL ROWS ARE NOT COMPARABLE TO THE ANCHOR.** They were run WITH pose
+> injection; the anchor was run with `--no-pose-injection`. ObjectNav in this project is
+> the NOPOSE format -- the RL conversation templates reproduce the SFT nopose corpus
+> byte-for-byte -- so pose-on is not even the matched condition for the RL policy. The
+> cause was copying `run_v9_eval.sh` (a pose model's script) without diffing its flags.
+> A matched `sample400` pair (both checkpoints, `--no-pose-injection`, identical packing)
+> supersedes these numbers; until it lands, quote nothing from this table as a gain over
+> SFT. What DOES survive is the ck55 -> ck303 movement, since those two share flags.
+
+| checkpoint | RL delta norm | oracle_succ | oracle_spl | success | spl | pose |
+|---|---|---|---|---|---|---|
+| SFT anchor (cotrain-v3 ck12000) | -- | 0.663 | 0.434 | -- | -- | **off** |
+| a09 ck55 | 0.011 | 0.663 | 0.397 | 0.554 | 0.225 | **on (mismatched)** |
+| a09 ck303 | 0.024 | 0.713 | 0.456 | 0.584 | 0.270 | **on (mismatched)** |
 
 "RL delta norm" is the Frobenius norm of the RL LoRA's effective delta on one probe
 module, against the SFT adapter's 1.075 on the same module -- i.e. the policy moved
@@ -273,8 +282,10 @@ module, against the SFT adapter's 1.075 on the same module -- i.e. the policy mo
 
 Read carefully:
 
-* **ck303 is +0.050 oracle success and +0.022 oracle_spl over the anchor**, on 20 val
-  scenes the model has never seen (contamination audited: the SFT mixture is MP3D
+* ck303 reads +0.050 oracle success and +0.022 oracle_spl against the anchor, but see
+  the warning above -- that delta spans a pose-injection difference and is not a
+  measurement of RL gain. The contamination story below is unaffected: it concerns the
+  val scenes themselves, on 20 val scenes the model has never seen (contamination audited: the SFT mixture is MP3D
   ObjectNav + HM3D-**train** PointNav, 0 of 86,093 rows on any HM3D val scene, and no
   ancestor checkpoint in the warm-start chain saw one either).
 * At n=101 the standard error is ~0.045, so **+0.050 is ~1.1 s.e. -- suggestive, not

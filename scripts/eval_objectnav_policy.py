@@ -35,7 +35,8 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from objectnav_eval.config import EvalConfig, add_arguments, config_from_args  # noqa: E402
+from objectnav_eval.config import (EvalConfig, add_arguments,  # noqa: E402
+                                   announce_conditions, config_from_args)
 from objectnav_eval.episodes import (  # noqa: E402
     EpisodeFilter,
     build_episode_source,
@@ -144,6 +145,7 @@ def main() -> None:
     output_dir = Path(config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     print(f"{len(episodes)} episode(s) from {config.episodes}")
+    print(announce_conditions(config, len(episodes)), flush=True)
 
     if args.dry_run:
         dry_run(episodes, config)

@@ -782,3 +782,47 @@ def _parse_pid_set(entries) -> Dict[str, Any]:
         out[field_name.strip()] = raw.strip()
     resolve_pid_settings(None, out)  # raises on an unknown field or bad number
     return out
+
+def announce_conditions(config: "EvalConfig", n_episodes: int) -> str:
+    """The experimental conditions, printed LOUDLY before a run starts.
+
+    This exists because an eval was once launched by copying a neighbouring launch
+    script and editing only the checkpoint path: the copied script belonged to a
+    pose-injection model, the checkpoint under test was trained nopose, and the run
+    produced a plausible number against a nopose baseline that was quietly measuring a
+    different conditioning. Nothing errored. The lost information was INTENT.
+
+    It is a warning and not a refusal on purpose. Experiment goals change, and a guard
+    that railroads the conditions would eventually block the deliberate deviation that
+    IS the experiment. What must not be possible is choosing a condition by accident, so
+    the conditions are stated where they cannot be scrolled past, and the flags that
+    silently change what a number MEANS are called out by name.
+    """
+    sim_s = config.max_steps * config.gap * config.dt
+    pose_on = not config.no_pose_injection
+    lines = [
+        "=" * 78,
+        "EXPERIMENT CONDITIONS -- confirm every line is what you intended",
+        "=" * 78,
+        f"  checkpoint     {config.ckpt}",
+        f"  episodes       {n_episodes} from {config.episodes}",
+        f"  pose injection {'ON' if pose_on else 'OFF (--no-pose-injection)'}",
+    ]
+    if pose_on:
+        lines += [
+            "                 !! ObjectNav in this project is the NOPOSE format. If this",
+            "                 !! checkpoint was trained/finetuned on nopose conversations,",
+            "                 !! this run conditions it on inputs it was not trained with,",
+            "                 !! and its number is NOT comparable to a nopose baseline.",
+        ]
+    lines += [
+        f"  budget         {config.max_steps} steps x gap {config.gap} x dt {config.dt} = {sim_s:.1f} s sim time",
+        f"  success        {config.success_distance} m to {config.distance_to}, navmesh={config.navmesh}",
+        f"  termination    auto_stop={config.auto_stop} delay={config.auto_stop_delay}",
+        f"  seeds          seed={config.seed} policy_seed={config.policy_seed}",
+        "                 per-episode seed = seed + POSITION, so a differently-packed",
+        "                 episode set changes which seed each episode gets",
+        "=" * 78,
+    ]
+    return "\n".join(lines)
+

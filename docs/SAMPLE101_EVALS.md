@@ -152,6 +152,68 @@ Screening also differs (101 scored vs ~70), so **runs on different meshes are no
 comparable at all**. Everything before 2026-08-06 used `robot`; see
 `docs/OBJECTNAV_EVAL.md`.
 
+## Episode sets: `sample101`, `sample400`, and the two id notations
+
+Read this before pooling, splicing or converting episode lists. Established
+2026-08-15 by resolving every set through the loader; the naive string mapping is
+wrong and looks plausible.
+
+**The sets.**
+
+| set | n | defined in | notation |
+|---|---|---|---|
+| `sample400` | 400 | `spatial_training/src/longnav/constants.py['sample400']` | `SCENE_k` |
+| `sample101` | 101 | `constants.py['sample101']` **and** `dump/eval_system/episode_sets/sample101_ids.txt` | `SCENE_k` / uid |
+| `sample400` (uid form) | 400 | `dump/eval_system/episode_sets/sample400_ids.txt` (generated 2026-08-15) | uid |
+
+Verified relations, all exact: **`sample101` (both notations) is the SAME set** (101/101),
+and **`sample101` is a strict subset of `sample400`** (101/101). `sample400` minus
+`sample101` = 299 episodes.
+
+**The two notations, and why converting by string is wrong.**
+
+* `SCENE_k` (constants.py): `k` is the **0-based index** into that scene's episode list
+  as `ObjectNavFileSource` loads it.
+* uid (`episodes.py::_convert`): `f"{scene}:{episode_id}"`, plus a `#N` suffix **only when
+  that (scene, episode_id) key repeats**. HM3D val reuses `episode_id` heavily (most are
+  `0`), so nearly every uid carries a suffix -- and **`N` is an occurrence counter, not an
+  episode index**. `mv2HUxq3B53:0#56` is the 56th episode in that scene carrying
+  `episode_id == 0`, not episode 56.
+
+Mapping `SCENE_k` -> uid by reading the number after `#` therefore mismatches: it scores
+19/101 where the truth is 101/101. Convert through the loader instead:
+
+```python
+from objectnav_eval.episodes import ObjectNavFileSource
+eps = ObjectNavFileSource(Path(".../hm3d/v1/val")).load()      # 2000 episodes
+per = collections.defaultdict(list)
+for e in eps: per[e.uid.split(":")[0]].append(e.uid)           # per-scene, in load order
+uid = per[scene][k]                                            # SCENE_k -> uid
+```
+
+**The splicing rule (this is the trap).** Per-episode seeds are assigned as
+`seed + episode_count` (`objectnav_eval/bridge.py`) -- i.e. by **position in the run's
+sequence**, not by episode identity. So the same episode gets a different seed in a
+101-episode run than in a 400-episode run. Consequences:
+
+* You may NOT form a 400-episode result by concatenating an existing 101-run with a fresh
+  299-run **unless both checkpoints being compared use exactly the same packing for both
+  halves** -- otherwise the paired comparison silently pairs different-seeded episodes.
+  This is the failure the warning at the top of this document refers to.
+* The cheap-looking optimisation "sample101 is a subset, so only run the other 299" is
+  therefore only safe as a matched pair of partial runs. Running the full set for every
+  checkpoint you intend to compare is the boring, correct default.
+
+**Pose injection is part of the comparison, and has already bitten.** The documented
+cotrain-v3 anchor (`pose_v5/cotrain_v3_ckpt12000_sample101_dsnavmesh_NOPOSE`, oracle
+0.663) was run with `--no-pose-injection`; the 2026-08-15 RL evals (`a09_ck55`,
+`a09_ck303`) were **not**, though the RL training templates are the nopose format. The
+configs are otherwise identical (175 steps, dt 0.04, gap 10, success_distance 1.0,
+navmesh dataset, auto-stop 15, policy-seed 1000, seed 0, flow_rollout, pid baseline). Treat
+the 0.663 -> 0.713 delta as carrying this confound until a matched pair exists. When
+comparing checkpoints, diff the two `objectnav_eval_results.json` `config` blocks and
+require zero differences outside `ckpt`/`output_dir`/`episode_ids`/`gpus`.
+
 ## Results
 
 All: `sample101`, `--navmesh dataset`, n=101, flow-matching head with planar-SE(2) pose

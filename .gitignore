@@ -232,6 +232,10 @@ videos/
 
 # Claude Code local settings
 .claude/settings.local.json
+# Agent worktrees: throwaway checkouts of this repo, auto-created and normally
+# auto-removed. An abandoned one leaves a second copy of the whole tree untracked here,
+# which is how two stale ones sat at an old commit until 2026-08-15.
+.claude/worktrees/
 output/
 habitat-web/
 /recordings

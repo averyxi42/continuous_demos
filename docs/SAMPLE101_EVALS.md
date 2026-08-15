@@ -191,6 +191,44 @@ significant). The extreme case is 1 Hz at 350 s: the highest oracle success anyw
 the lowest NPWPL anywhere -- 64.7 m of path to reach goals a straight line would cover
 in ~7. That is searching, not navigating.
 
+### Flow-SDE RL on the cotrain-v3 SFT policy (2026-08-15)
+
+The first RL checkpoints in this project to be measured on `sample101`. Both are from
+`flow_sde_freezehead_a09` (frozen head, SFT merged into the base, a=0.9, lr 2e-6,
+ref-KL measured not constrained; see spatial_training `docs/FLOW_SDE_RL.md`). The
+training pool was `v1_train8x4` -- **24 episodes over 4 HM3D train scenes**, and the
+run's own "eval" is that same set, so these are the only held-out numbers it has.
+
+| checkpoint | RL delta norm | oracle_succ | oracle_spl | success | spl |
+|---|---|---|---|---|---|
+| SFT anchor (cotrain-v3 ck12000) | -- | 0.663 | 0.434 | -- | -- |
+| a09 ck55 | 0.011 | 0.663 | 0.397 | 0.554 | 0.225 |
+| **a09 ck303** | **0.024** | **0.713** | **0.456** | **0.584** | **0.270** |
+
+"RL delta norm" is the Frobenius norm of the RL LoRA's effective delta on one probe
+module, against the SFT adapter's 1.075 on the same module -- i.e. the policy moved
+~1% of an SFT-adapter's worth by ck55 and ~2% by ck303.
+
+Read carefully:
+
+* **ck303 is +0.050 oracle success and +0.022 oracle_spl over the anchor**, on 20 val
+  scenes the model has never seen (contamination audited: the SFT mixture is MP3D
+  ObjectNav + HM3D-**train** PointNav, 0 of 86,093 rows on any HM3D val scene, and no
+  ancestor checkpoint in the warm-start chain saw one either).
+* At n=101 the standard error is ~0.045, so **+0.050 is ~1.1 s.e. -- suggestive, not
+  significant**. What raises it above noise-shaped: all four metrics moved the same
+  way, the gain grew with policy displacement between two checkpoints of one run
+  (0.663 -> 0.713 as the delta doubled), and no single category carries it.
+* It contradicts the natural prior that 24 episodes cannot transfer. If real, the
+  transferred quantity is presumably EXECUTION (approach, path efficiency) rather than
+  scene knowledge -- consistent with oSPL being what moved most on the training pool.
+* Both evals use a COMPOSED checkpoint. That run merged the SFT LoRA into the base, so
+  its saved adapter is the RL delta alone; the harness checkpoint is the exact
+  rank-stack of SFT+RL into one r=256/alpha=512 adapter (verified 0.0 error). Feeding
+  the raw RL adapter to the harness would evaluate the pretrained VLM plus a 1% delta
+  and score near zero -- that ck55 landed exactly on the SFT anchor is the check that
+  the composition is right.
+
 ### Training direction
 
 5 Hz models get **worse** with training (v7: spl 0.141 -> 0.115 -> 0.067 across

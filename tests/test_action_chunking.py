@@ -501,3 +501,49 @@ def test_a_corpus_without_segments_is_untouched_by_the_policy():
                                           boundary_policy=policy)
         assert [r["action_chunk"] for r in other] == [r["action_chunk"] for r in base]
         assert set(other[0]) == set(base[0])
+
+
+class TestDistanceThreading:
+    """`distance` mirrors goal2d threading: anchor-frame value, absent -> absent."""
+
+    def _base(self, n=16):
+        import numpy as np
+        pose2d = [[float(i), 0.0, 0.0] for i in range(n)]
+        paths = [f"f{i:03d}.jpeg" for i in range(n)]
+        from continuous_demos.action_chunking import make_chunk_config
+        # 25 fps native, stride 3 -> obs_hz 25/3; chunk_len 4 > gap, so no rejection.
+        return pose2d, paths, make_chunk_config(
+            native_fps=25.0, obs_hz=25.0 / 3.0, action_chunk_len=4)
+
+    def test_obs_distance_is_anchor_frame_value(self):
+        import numpy as np
+        from continuous_demos.action_chunking import build_observation_records
+        pose2d, paths, cc = self._base()
+        d = [10.0 - 0.5 * i for i in range(len(pose2d))]
+        recs = build_observation_records(pose2d, paths, cc, distance=d)
+        assert recs, "no records built"
+        for r in recs:
+            assert r["obs_distance"] == d[r["frame_index"]]
+
+    def test_nan_passes_through(self):
+        import math
+        from continuous_demos.action_chunking import build_observation_records
+        pose2d, paths, cc = self._base()
+        d = [1.0] * len(pose2d)
+        d[0] = float("nan")
+        recs = build_observation_records(pose2d, paths, cc, distance=d)
+        assert math.isnan(recs[0]["obs_distance"])
+
+    def test_omitted_distance_keeps_todays_key_set(self):
+        from continuous_demos.action_chunking import build_observation_records
+        pose2d, paths, cc = self._base()
+        recs = build_observation_records(pose2d, paths, cc)
+        assert set(recs[0].keys()) == {
+            "obs_index", "frame_index", "image", "obs_pose", "action_chunk"}
+
+    def test_length_mismatch_raises(self):
+        import pytest
+        from continuous_demos.action_chunking import build_observation_records
+        pose2d, paths, cc = self._base()
+        with pytest.raises(ValueError, match="distance"):
+            build_observation_records(pose2d, paths, cc, distance=[1.0, 2.0])

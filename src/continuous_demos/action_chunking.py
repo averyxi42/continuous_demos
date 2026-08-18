@@ -308,6 +308,7 @@ def build_observation_records(
     goal2d: Optional[Sequence[Sequence[float]]] = None,
     segment_index: Optional[Sequence[int]] = None,
     boundary_policy: str = "keep",
+    distance: Optional[Sequence[float]] = None,
 ) -> List[Dict[str, Any]]:
     """Slide an observation window over one episode's native trajectory.
 
@@ -401,7 +402,8 @@ def build_observation_records(
     n = len(pose2d)
     if len(rgb_paths) != n:
         raise ValueError(f"pose2d ({n}) and rgb_paths ({len(rgb_paths)}) length mismatch")
-    for name, extra in (("goal2d", goal2d), ("segment_index", segment_index)):
+    for name, extra in (("goal2d", goal2d), ("segment_index", segment_index),
+                        ("distance", distance)):
         if extra is not None and len(extra) != n:
             raise ValueError(f"pose2d ({n}) and {name} ({len(extra)}) length mismatch")
 
@@ -435,6 +437,11 @@ def build_observation_records(
         }
         if goal2d is not None:
             record["obs_goal"] = [float(v) for v in goal2d[idx]]
+        if distance is not None:
+            # Geodesic distance-to-goal at the ANCHOR frame, same reasoning as
+            # `obs_goal`: the image was rendered at `idx`. NaN marks a frame whose
+            # sidecar value was non-finite (escape/off-mesh); consumers mask it.
+            record["obs_distance"] = float(distance[idx])
         if segment_index is not None:
             record["segment_index"] = int(segment_index[idx])
             record["crosses_segment"] = bool(

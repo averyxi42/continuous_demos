@@ -85,9 +85,11 @@ def build_row_for_episode(
     forcing them to agree on disk would mean rebuilding every existing corpus."""
     goal2d = episode.get("goal2d")
     segment_index = episode.get("segment_index")
+    distance = episode.get("distance_to_goal")
     obs_records = build_observation_records(
         episode["pose2d"], episode["rgb_paths"], chunk_config, spacing_config, rng,
         goal2d=goal2d, segment_index=segment_index, boundary_policy=boundary_policy,
+        distance=distance,
     )
     if segment_index is not None and boundary_policy == "drop":
         # Kept as an ablation only. See `build_observation_records`: dropping removes
@@ -111,12 +113,36 @@ def build_row_for_episode(
     }
     if goal2d is not None:
         row["obs_goals"] = [rec["obs_goal"] for rec in obs_records]
+    if distance is not None:
+        row["obs_distances"] = [rec["obs_distance"] for rec in obs_records]
     if segment_index is not None:
         row["segment_indices"] = [rec["segment_index"] for rec in obs_records]
     # Timing/limits block, in-band on every row: derived from the corpus's own
     # recorded rate, never from a default (see chunk_build).
     row.update(stamped)
     return row
+
+
+def load_distance_sidecar_shard(distance_dir: Path, stem: str) -> Dict[str, Any]:
+    """episode_id -> native-frame distance array (NaN where the sidecar wrote null).
+
+    Sidecar shards are `annotate_distance_to_goal.py` output, one per scene, same stem
+    as the metadata shard. See `objectnav_eval.annotation` for the format.
+    """
+    import json as _json
+
+    from objectnav_eval.annotation import decode_series
+
+    path = distance_dir / f"{stem}.jsonl"
+    out: Dict[str, Any] = {}
+    if not path.exists():
+        return out
+    with open(path) as f:
+        for line in f:
+            r = _json.loads(line)
+            out[r["episode_id"]] = decode_series(
+                r["distance_to_goal"], r.get("nonfinite_frames", []))
+    return out
 
 
 def build_all_rows(
@@ -126,6 +152,7 @@ def build_all_rows(
     spacing_config: SpacingConfig,
     max_length: Optional[int],
     boundary_policy: str = "keep",
+    distance_dir: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
     # One rng shared across every episode in the run (not reseeded per
     # episode) so the draws for episode 2 aren't a repeat of episode 1's --
@@ -139,12 +166,29 @@ def build_all_rows(
     n_dropped_short = 0
     for jsonl_path in sorted(metadata_dir.glob("*.jsonl")):
         episodes = load_scene_jsonl(jsonl_path)
+        sidecar = (load_distance_sidecar_shard(distance_dir, jsonl_path.stem)
+                   if distance_dir is not None else None)
         for i, episode in enumerate(episodes):
             # Catches a shard that was appended to across a parameter change:
             # resolve_corpus_params only ever saw its first record.
             check_record_consistency(episode, resolved, f"{jsonl_path.name} record {i}")
             if max_length is not None and len(episode["pose2d"]) > max_length:
                 continue
+            if sidecar is not None:
+                series = sidecar.get(episode["episode_id"])
+                if series is None:
+                    # The sidecar was built to 100% coverage; a miss means the corpus
+                    # grew past it or the wrong sidecar dir was given. Silent omission
+                    # would train a probe on a biased subset, so refuse.
+                    raise KeyError(
+                        f"--distance-sidecar has no row for episode "
+                        f"{episode['episode_id']} ({jsonl_path.stem}); re-run "
+                        "annotate_distance_to_goal.py for this corpus first")
+                if len(series) != len(episode["pose2d"]):
+                    raise ValueError(
+                        f"sidecar length {len(series)} != pose2d "
+                        f"{len(episode['pose2d'])} for {episode['episode_id']}")
+                episode["distance_to_goal"] = series
             n_episodes += 1
             row = build_row_for_episode(episode, chunk_config, spacing_config, rng,
                                         stamped, boundary_policy)
@@ -202,6 +246,16 @@ def parse_args() -> argparse.Namespace:
         "--num-proc", type=int, default=4,
         help="Number of CPU workers for the make_absolute path-fixing map step.",
     )
+    parser.add_argument(
+        "--distance-sidecar", type=Path, default=None,
+        help="Directory of annotate_distance_to_goal.py sidecar shards (one <scene>.jsonl "
+             "per metadata shard). When given, every episode row gains `obs_distances` "
+             "(geodesic distance at each observation's anchor frame; NaN where the "
+             "sidecar recorded a non-finite value) and a missing episode is a hard "
+             "error -- the sidecar was built to 100% coverage, so a miss means the "
+             "wrong dir or a stale sidecar, and silently omitting the column would "
+             "train the state probe on a biased subset. Omitted: today's exact schema.",
+    )
     return parser.parse_args()
 
 
@@ -217,7 +271,8 @@ def main() -> None:
     print(describe_build(resolved, chunk_config, spacing_config))
 
     rows = build_all_rows(metadata_dir, resolved, chunk_config, spacing_config,
-                          args.max_length, args.boundary_policy)
+                          args.max_length, args.boundary_policy,
+                          distance_dir=args.distance_sidecar)
     if not rows:
         raise ValueError("No episode rows produced -- check --data-dir / --max-length.")
 

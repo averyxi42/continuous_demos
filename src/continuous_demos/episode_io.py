@@ -41,7 +41,14 @@ def load_demo_objectnav(path: str) -> Dict[str, Any]:
     goals_by_category = data["goals_by_category"]
     for episode in data["episodes"]:
         goals_key = f"{os.path.basename(episode['scene_id'])}_{episode['object_category']}"
-        episode["resolved_goals"] = goals_by_category.get(goals_key, [])
+        # THDA episodes use augmentation categories (hand_tool, ...) absent from
+        # goals_by_category, and carry their goals INLINE instead -- full dicts with
+        # position and view_points. Fall back to those; standard episodes short-circuit
+        # on the successful join (their inline `goals` is empty), so nothing changes for
+        # them. Measured: 3,677 of 39,756 corpus episodes (9.2%) are THDA-keyed.
+        episode["resolved_goals"] = (
+            goals_by_category.get(goals_key, []) or episode.get("goals") or []
+        )
 
     return data
 

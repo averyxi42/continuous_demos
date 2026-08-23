@@ -455,8 +455,13 @@ one); the flow backend refuses a prefix on a checkpoint whose
 *training-time* conditioning, implemented in `spatial_training`'s flow module
 (inference-time inpainting was deliberately not built — see RTC_TRAINING.md
 §8). The `d = 0` identity holds at the scheduler level by test
-(`tests/test_schedule.py`); the overrun path (injection via `--overrun-rate`)
-implements fallback A only.
+(`tests/test_schedule.py`) **and end to end in the simulator**: two-episode
+`--policy forward` runs under `--delay-source none` vs `fixed --delay 0`
+produced bit-identical full per-episode records (every field including the
+trajectory and tick data; only wall-clock and the delay bookkeeping differ),
+and a `--delay 3` run executed the schedule with the expected trace
+(`d_0 = 0`, then 3 committed ticks per decision). The overrun path (injection
+via `--overrun-rate`) implements fallback A only.
 
 **Overrun handling is future-proofing.** `d_actual` is only ever exercised when
 deployment on a real machine is imminent, which is the eventual goal but not near.

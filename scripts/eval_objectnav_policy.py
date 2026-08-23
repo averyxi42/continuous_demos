@@ -94,7 +94,13 @@ def worker_main(shard_path: str) -> None:
     # from a single-process one.
     _all, selected = load_selected(config)
     episodes = select_by_uid(selected, spec["episodes"])
-    results, skipped = run_episodes(episodes, config, str(SERVER_SCRIPT))
+    # Stream per-episode records beside the shard's results file, so a partial run is
+    # readable -- and sweepable -- while it is still going. The *_results.json written
+    # below stays the authoritative artifact.
+    results, skipped = run_episodes(
+        episodes, config, str(SERVER_SCRIPT),
+        stream_path=str(Path(spec["out"]).with_suffix("")) + ".partial.jsonl",
+    )
     write_shard_output(spec["out"], results, skipped)
     print(
         f"[shard {config.shard_index}] done: {len(results)} evaluated, "
@@ -155,7 +161,10 @@ def main() -> None:
 
     slots = config.gpu_slots()
     if len(slots) == 1 and slots[0] is None:
-        results, skipped = run_episodes(episodes, config, str(SERVER_SCRIPT))
+        results, skipped = run_episodes(
+            episodes, config, str(SERVER_SCRIPT),
+            stream_path=str(Path(config.output_dir) / "episodes.partial.jsonl"),
+        )
     else:
         results, skipped, _failed = run_parallel(episodes, config, __file__)
 

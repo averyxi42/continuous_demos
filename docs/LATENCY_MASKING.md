@@ -451,7 +451,8 @@ The runner routes through it under `--delay-source`; the prefix crosses the
 wire only when non-empty (a `d = 0` request is byte-identical to a pre-RTC
 one); the flow backend refuses a prefix on a checkpoint whose
 `fm_config.rtc_delay_max` is absent; every run records the per-step
-`(d_assumed, d_actual, tossed)` trace. The masking algorithm is the paper's
+`(d_assumed, d_actual, tossed)` trace in its shard-level records (the merged
+top-level jsonl drops it, as it does the other rich fields). The masking algorithm is the paper's
 *training-time* conditioning, implemented in `spatial_training`'s flow module
 (inference-time inpainting was deliberately not built — see RTC_TRAINING.md
 §8). The `d = 0` identity holds at the scheduler level by test

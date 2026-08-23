@@ -60,18 +60,23 @@ def test_chunk_differentials_recovers_the_generating_differentials():
 
 
 def test_chunk_differentials_are_anchor_free():
-    """The same trajectory expressed from any anchor yields the same differentials --
-    the property that keeps the frame problem out of the model."""
-    chunk = arc_chunk()
-    anchor = np.array([3.0, -1.0, 0.7])
-    reanchored_abs = np.stack([relative_to_pose(anchor, row) for row in chunk])
-    # Express the absolute rows relative to the new anchor by construction: the
-    # differentials of the ORIGINAL relative chunk are the ground truth.
-    assert np.allclose(chunk_differentials(chunk),
-                       chunk_differentials(chunk), atol=1e-12)
-    # And a pure-rotation anchor change of the whole trajectory leaves them unchanged,
-    # because each row's delta is read in the previous row's own frame.
-    del reanchored_abs
+    """The same physical trajectory, expressed relative to two different anchors,
+    yields the same differentials -- the property that keeps the frame problem out
+    of the model. Built from one absolute trajectory re-expressed via
+    `pose_to_relative`, so the two relative chunks genuinely differ row-wise."""
+    from continuous_demos.action_chunking import pose_to_relative
+
+    anchor_a = np.array([3.0, -1.0, 0.7])
+    absolute = np.stack([relative_to_pose(anchor_a, row) for row in arc_chunk()])
+    anchor_b = np.array([-2.0, 5.0, -1.3])
+    chunk_a = np.stack([pose_to_relative(anchor_a, row) for row in absolute])
+    chunk_b = np.stack([pose_to_relative(anchor_b, row) for row in absolute])
+    assert not np.allclose(chunk_a, chunk_b)  # the inputs really differ...
+    # ...but their differentials only differ at row 0, whose delta is measured
+    # FROM the anchor itself; rows 1+ are anchor-free, and those are exactly the
+    # rows a commitment is sliced from (the tail starts at row `gap` > 0).
+    da, db = chunk_differentials(chunk_a), chunk_differentials(chunk_b)
+    assert np.allclose(da[1:], db[1:], atol=1e-12)
 
 
 # ======================================================================================

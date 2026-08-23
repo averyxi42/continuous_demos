@@ -30,7 +30,12 @@ Two representations ride together, on purpose:
 
 The scheduler owns no simulator and no clock; it is pure bookkeeping over
 numpy arrays, which is what makes the ``d = 0`` bit-identity invariant testable
-without a checkpoint or a scene.
+without a checkpoint or a scene. It is, however, importable only where
+``objectnav_eval`` is (the ``vln`` environment): the ``executor`` import below
+pulls ``habitat_sim`` transitively. Both consumers -- this repo's runner and
+spatial_training's env actor -- live there, so this costs nothing today; if a
+sim-free consumer ever appears, move ``_body_delta`` out of ``executor`` rather
+than copying it.
 """
 
 from __future__ import annotations
@@ -215,10 +220,13 @@ class ChunkScheduler:
         poses = np.asarray(chunk_poses, dtype=np.float64).reshape(-1, 3)
         self._validate_chunk_len(len(poses))
 
-        tossed = (int(d_actual) > d) or (
-            self.overrun_rate > 0.0
-            and bool(self._overrun_rng.random() < self.overrun_rate)
-        )
+        # The injection coin is drawn UNCONDITIONALLY when the rate is on, so a
+        # real d_actual fault landing on the same step does not skip a draw and
+        # shift every later injection -- the streams stay independently
+        # reproducible when the two mechanisms are combined.
+        injected = (self.overrun_rate > 0.0
+                    and bool(self._overrun_rng.random() < self.overrun_rate))
+        tossed = (int(d_actual) > d) or injected
         if tossed:
             # Fallback A: hold the last COMMANDED pose for the rest of the
             # interval. With no commitment (d = 0) that is the observation

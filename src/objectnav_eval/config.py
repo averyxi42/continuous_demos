@@ -331,6 +331,14 @@ class EvalConfig:
                     "--delay/--delay-max/--overrun-rate without --delay-source: the "
                     "schedule is off and these would silently do nothing"
                 )
+        # The same silently-does-nothing hazard one level down: a knob belonging
+        # to the OTHER source would be accepted and ignored.
+        if self.delay_source == "fixed" and self.delay_max:
+            raise ValueError("--delay-max belongs to --delay-source uniform; "
+                             "a fixed source ignores it")
+        if self.delay_source == "uniform" and self.delay:
+            raise ValueError("--delay belongs to --delay-source fixed; "
+                             "a uniform source ignores it")
         if self.delay < 0 or self.delay_max < 0:
             raise ValueError("--delay and --delay-max must be >= 0")
         if not 0.0 <= self.overrun_rate <= 1.0:

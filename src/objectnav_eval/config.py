@@ -119,6 +119,17 @@ class EvalConfig:
     #: and gates nothing: it shows what the model ASKED for next to where the robot went,
     #: which separates "the policy is aimed at a wall" from "the controller is stuck".
     overlay_chunk: bool = False
+    #: Directory to write the RAW sensor observation and its per-step labels to, one
+    #: JPEG per policy step plus one JSON per episode. None (default) writes nothing.
+    #:
+    #: This is the ONLY supported way to obtain observations from a rollout. The debug
+    #: MP4 is not an alternative: `video.annotate` draws `distance_to_goal` at full
+    #: float precision, the goal name and the step index into the top-left corner, so a
+    #: distance or stop head trained on decoded video frames reads text rather than
+    #: seeing (this destroyed two training runs and every offline analysis built on
+    #: them, 2026-08-23). The frame written here is `self._render()` before any overlay
+    #: touches it, and its label is sampled at the same instant the policy was asked.
+    save_frames: Optional[str] = None
     video_scale: float = 1.0
 
     # -- policy -------------------------------------------------------------
@@ -552,6 +563,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
                      help="one MP4 per episode, one frame per control tick, so playback at "
                           "1/--dt fps is real time")
     vid.add_argument("--video-scale", type=float, default=1.0)
+    vid.add_argument("--save-frames", default=None, metavar="DIR",
+                     help="write the RAW observation (one JPEG per policy step) plus a "
+                          "per-episode JSON of aligned labels -- pose, distance-to-goal "
+                          "AT THE INSTANT THE POLICY WAS ASKED, arrival flag, sim time. "
+                          "The frame is captured before any overlay, so unlike the debug "
+                          "MP4 it carries no rendered HUD. Use this to build on-policy "
+                          "training corpora; never decode the video.")
     vid.add_argument("--overlay-chunk", action="store_true",
                      help="draw the policy's commanded action chunk into each recorded "
                           "frame -- what the model ASKED for, next to where the robot "
@@ -613,7 +631,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
                           "combined with an episode counter so each episode gets its own "
                           "fixed seed")
     mdl.add_argument("--stop-head", action="store_true",
-                     help="let the checkpoint's own stop classifier end the episode. "
+                     help="EPISODE stop ('the agent is at the goal, end the episode'), NOT motion stop ('the base should stop driving', read off the action latent -- that head is deemed unnecessary and is absent from every flow checkpoint). let the checkpoint's own stop classifier end the episode. "
                           "Requires a checkpoint that has one. Run this INSTEAD OF "
                           "--auto-stop, not alongside it: with both, an episode ends at "
                           "whichever fires first and neither can be read on its own. "

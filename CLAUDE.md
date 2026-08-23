@@ -109,6 +109,34 @@ touching it:
   some scenes' navmesh is optimistic for a 0.28 m robot. Raising `--segment-rollbacks`
   spends more time there rather than recovering episodes.
 
+### Distance-to-goal annotation — a sidecar, never a regeneration
+
+`scripts/annotate_distance_to_goal.py` + `src/objectnav_eval/annotation.py` add
+per-frame geodesic distance-to-goal to an existing pose2d corpus, for value-target
+computation downstream (returns-to-go under any reward/gamma derive from the
+distance series; the reverse is not true, which is why distance is what gets
+stored, at native frame cadence). It writes sidecar JSONLs into its own
+`--output-dir` and **never touches the corpus** — no schema bump, no appendability
+question, old consumers unaffected. No simulator is stepped: poses are already in
+the metadata, and the distance is habitat's own `DistanceToGoal` measure over
+`objectnav.StaticPoseNavAdapter` on a standalone `PathFinder` (never a local
+reimplementation). Three things to know before running it:
+
+- **`--navmesh` is required and has no default** because it must match the env
+  config of the run the targets will train a value function for — every RL run in
+  the current lineage measures on `dataset`, *not* the robot mesh (measured on one
+  episode: 8.11 m robot vs 5.11 m dataset). The choice is stamped into
+  `annotation_manifest.json` and later appends into the same output dir hard-fail
+  on any disagreement.
+- `--navmesh robot` reads baked meshes from `--navmesh-cache`; `--bake-missing` is
+  the one mode that builds a simulator (once, reused across scenes via
+  `reset(scene_id=...)`), after which the cache is standalone forever.
+- Snap height is **chained** by default (frame `i` snaps at frame `i-1`'s snapped
+  height, seeded from the episode start) so stairwells resolve to the right
+  storey. Non-finite distances serialise as `null` with the exact kind preserved
+  in `nonfinite_frames`. PointNav rows are refused by name — they carry no base
+  height; annotate those at generation time instead.
+
 Separately, `eval_pid_tracking.py` validates a different, simpler action
 interface: `src/continuous_demos/pid_pose_controller.py`'s PID-based global
 pose/trajectory tracker (position-control, one target pose per tick — the
@@ -522,6 +550,20 @@ dependency sets conflict. `bridge.py` and `scripts/policy_server.py` are the
 *only* two files that know this. Use `--policy-python` and, when the
 checkpoint's own code lives in a checkout the model env has not installed,
 `--policy-sys-path`.
+
+**"Stop head" means two different things and they are not interchangeable.** *Episode
+stop* — "the agent is at the goal, end the episode" — is a per-frame classifier over
+`distance_to_goal <= success_distance`, living on the state probe
+(`state_probe.BinaryStopHead`, read off the probe readout hidden). It is what `--stop-head`
+acts on, and it is the replacement for the oracle `--auto-stop` that every number before it
+relied on. *Motion stop* — "the base should stop driving" — reads the action latent
+(`longnav.utils.stop_head`, `model.stop_head`) and has been **deemed unnecessary**: the flow
+head models the whole conditional distribution instead and declares no stop head at all, so
+`model.stop_head` is None on every flow checkpoint. Comments in the eval that predate this
+distinction are usually talking about the motion one. `bridge._StopHeadControl` accepts
+either and names which it found; on a probe head it REFUSES to run without an explicit
+`--stop-threshold`, because a head trained with `pos_weight != 1` has probabilities shifted
+by ~log(pos_weight) and 0.5 is not a meaningful operating point.
 
 Fifth thing, added for the pose-injection run and documented in
 `docs/POSE_INJECTION_EVAL.md`: **a checkpoint can want more than an image, and can

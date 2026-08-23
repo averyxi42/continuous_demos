@@ -20,6 +20,7 @@ Imports numpy and the standard library only -- it has to be importable in
 
 from __future__ import annotations
 
+import math
 import subprocess
 import tempfile
 from pathlib import Path
@@ -639,7 +640,25 @@ class _PoseFeed:
 
 
 class _StopHeadControl:
-    """The checkpoint's stop classifier, and the runtime knobs on it.
+    """The checkpoint's EPISODE-stop classifier, and the runtime knobs on it.
+
+    "Stop head" is overloaded in this project and the two meanings are not
+    interchangeable:
+
+    * **Episode stop** -- "the agent is at the goal, END THE EPISODE". Trained per frame
+      against ``distance_to_goal <= success_radius``, read off the state probe's readout
+      hidden (``model.state_probe.stop_head``). This is what terminates an episode here,
+      and what ``--stop-head`` is for. It is the replacement for the oracle
+      ``--auto-stop`` that every result before it depended on.
+    * **Motion stop** -- "the base should stop DRIVING", read off the action latent
+      (``model.stop_head``, ``longnav.utils.stop_head``). A property of the action, not
+      of the task, and **deemed unnecessary**: the flow head models the whole conditional
+      distribution instead and declares no stop head at all, so ``model.stop_head`` is
+      None for every flow checkpoint.
+
+    This class accepts either and says which it found in :meth:`describe`. A flow
+    checkpoint with a trained episode-stop head lands on the probe path.
+    
 
     Off unless asked for, and that default is the point rather than caution.
     Every evaluation in this project so far ran with the harness's oracle
@@ -669,14 +688,48 @@ class _StopHeadControl:
         inference: Optional[str] = None,
     ):
         self.head = getattr(getattr(policy, "model", None), "stop_head", None)
+        # A flow checkpoint has no `model.stop_head` -- the flow head declares none by
+        # design -- so its stop classifier, when it has one, is the state probe's. That
+        # head is a plain BCE MLP with no StopHeadConfig, so the runtime knobs live here
+        # instead of being written onto it. `_probe_stop` marks that case.
+        self._probe_stop = False
+        if self.head is None and getattr(policy, "_probe", None) is not None:
+            if getattr(policy._probe, "stop_head", None) is not None:
+                self.head = policy._probe.stop_head
+                self._probe_stop = True
         self.enabled = bool(enabled)
         if self.enabled and self.head is None:
             raise ValueError(
                 "--stop-head was requested but this checkpoint has no stop head "
-                "(model.stop_head is None). Nothing would ever end the episode; use "
-                "--auto-stop for the oracle stop instead."
+                "(neither model.stop_head nor state_probe.stop_head). Nothing would "
+                "ever end the episode; use --auto-stop for the oracle stop instead."
             )
         if self.head is None:
+            return
+        if self._probe_stop:
+            # No trained cfg to write onto: hold the knobs here and apply them in
+            # `decided`. Threshold has NO default of 0.5 for a probe head -- any
+            # pos_weight != 1 shifts the operating point, so the threshold must be
+            # FITTED on held-out scenes from the recorded scores. Refusing beats
+            # inventing one and reporting the success rate it happens to give.
+            if inference is not None and inference not in self.MODES:
+                raise ValueError(
+                    f"stop inference must be one of {self.MODES}, got {inference!r}")
+            if temperature is not None and float(temperature) <= 0:
+                raise ValueError(f"stop temperature must be > 0, got {temperature}")
+            if threshold is not None and not 0.0 <= float(threshold) <= 1.0:
+                raise ValueError(f"stop threshold must be in [0, 1], got {threshold}")
+            self._probe_temperature = 1.0 if temperature is None else float(temperature)
+            self._probe_threshold = threshold if threshold is None else float(threshold)
+            self._probe_inference = inference or "threshold"
+            if self.enabled and self._probe_threshold is None:
+                raise ValueError(
+                    "--stop-head on a state-probe stop head requires an explicit "
+                    "--stop-threshold. The head is trained with pos_weight != 1, so its "
+                    "probabilities are shifted by ~log(pos_weight) in logit space and "
+                    "0.5 is not a meaningful operating point. Run once WITHOUT "
+                    "--stop-head (the score is recorded either way), fit the threshold "
+                    "on the held-out scenes, then pass it.")
             return
         cfg = self.head.cfg
         if inference is not None:
@@ -704,7 +757,10 @@ class _StopHeadControl:
         but only called when sampling, so a threshold run does not allocate a
         generator it will never read.
         """
-        if self.head is not None and self.head.cfg.inference == "sample":
+        # A probe stop head has no sampling mode -- it reports a score and the harness
+        # thresholds it -- so there is no rng to seed.
+        if self.head is not None and not self._probe_stop \
+                and self.head.cfg.inference == "sample":
             policy.seed_stop(int(seed))
 
     def annotate(self, stats: Dict[str, Any]) -> Dict[str, Any]:
@@ -725,11 +781,13 @@ class _StopHeadControl:
         """
         if self.head is None:
             return stats
+        if self._probe_stop:
+            # The probe path reports the logit DIRECTLY from the head rather than
+            # inverting a rounded probability, so there is nothing to recover.
+            return stats
         prob = stats.get("stop_prob")
         if prob is None:
             return stats
-        import math
-
         p = min(max(float(prob), 1e-7), 1.0 - 1e-7)
         stats["stop_logit"] = float(self.head.cfg.temperature) * math.log(p / (1.0 - p))
         return stats
@@ -741,13 +799,28 @@ class _StopHeadControl:
         computed under the configured inference rule. Recomputing it here would
         be a second decision rule for the same logit.
         """
+        if self._probe_stop:
+            # The probe head reports a score and no decision -- inventing a rule model
+            # side would put a second one in the loop. Applied here, once, on the LOGIT
+            # so temperature means what it means everywhere else.
+            if not self.enabled:
+                return False
+            lg = stats.get("stop_logit")
+            if lg is None or self._probe_threshold is None:
+                return False
+            p = 1.0 / (1.0 + math.exp(-float(lg) / self._probe_temperature))
+            return bool(p >= self._probe_threshold)
         return bool(self.enabled and stats.get("stop"))
 
     def describe(self) -> str:
         if self.head is None:
             return "stop head=none (oracle --auto-stop is the only termination)"
-        cfg = self.head.cfg
         state = "ACTIVE" if self.enabled else "reported only (not acting)"
+        if self._probe_stop:
+            return (f"stop head={state} (state-probe BCE head) "
+                    f"temperature={self._probe_temperature} "
+                    f"threshold={self._probe_threshold}")
+        cfg = self.head.cfg
         return (
             f"stop head={state} inference={cfg.inference} "
             f"temperature={cfg.temperature} threshold={cfg.threshold}"

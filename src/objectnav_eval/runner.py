@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
+from objectnav_eval.frame_writer import EpisodeFrameWriter
 from objectnav_eval.budget import (
     TERMINATED_BUDGET,
     TERMINATED_TIME,
@@ -187,6 +188,13 @@ class EpisodeRunner:
         steps = 0
         started = time.perf_counter()
 
+        # Raw-observation capture. Independent of --record-video on purpose: the video
+        # is annotated pixels for humans, this is the sensor render for machines, and
+        # conflating them is what contaminated the mined corpora.
+        frames: Optional[EpisodeFrameWriter] = None
+        if config.save_frames:
+            frames = EpisodeFrameWriter(config.save_frames, episode.uid)
+
         def on_tick(record: TickRecord) -> None:
             nonlocal distance, min_distance, first_reach_step, stop_step, path_at_min
             task.observe_pose(record.pose)
@@ -288,6 +296,16 @@ class EpisodeRunner:
                 # would credit or blame it for `gap` ticks of motion it had not
                 # seen when it decided.
                 distance_when_asked = distance
+                if frames is not None:
+                    # `rgb`, not the overlaid copy, and `distance_when_asked`, not the
+                    # post-chunk value: the label must describe the frame the policy was
+                    # looking at when it was asked. Labelling with the distance after the
+                    # chunk ran would credit the observation for `gap` ticks of motion it
+                    # never saw.
+                    frames.add(rgb, pose=observation.pose,
+                               distance=distance_when_asked,
+                               sim_time=observation.sim_time,
+                               goal_pose=goal_pose)
                 chunk = ctx.policy.act(observation)
                 # Held for the overlay only, and only when it is switched on: the frames
                 # drawn after this point belong to the chunk emitted here.
@@ -373,7 +391,7 @@ class EpisodeRunner:
             min_distance = distance
             path_at_min = float(getattr(task.path_tracker, "length", 0.0))
 
-        return self._record(
+        record = self._record(
             episode=episode, screen=screen, metrics=metrics, start_metrics=start_metrics,
             distance=distance, min_distance=min_distance, steps=steps,
             first_reach_step=first_reach_step, terminated=terminated,
@@ -384,6 +402,10 @@ class EpisodeRunner:
             stop_suppressed=stop_suppressed, path_at_min=path_at_min,
             budget=budget,
         )
+        if frames is not None:
+            frames.close(episode=episode, record=record,
+                         success_distance=config.success_distance)
+        return record
 
     # ------------------------------------------------------------------
     def _render(self) -> np.ndarray:

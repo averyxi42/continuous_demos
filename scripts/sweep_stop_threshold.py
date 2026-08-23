@@ -40,13 +40,49 @@ WHAT THIS CAN AND CANNOT ANSWER
 
 import argparse
 import json
+import pathlib
 import math
 from typing import List, Optional, Tuple
 
 
 def load(path: str):
-    with open(path) as fh:
-        payload = json.load(fh)
+    """Accept a results.json, or a RUN DIRECTORY -- including one still running.
+
+    A run directory is read from `shards/*_results.json` when those exist and from the
+    per-episode `shards/*.partial.jsonl` stream otherwise, so a threshold can be fitted
+    on a partial run instead of waiting for all of it. With the oracle stop guard in
+    play the calibration only has to be good enough: the guard suppresses false
+    positives, so the operating point needs to land in a broad band rather than on a
+    point, and a few dozen episodes locate that band.
+    """
+    p = pathlib.Path(path)
+    if p.is_dir():
+        payload = {"results": [], "config": {}}
+        finished = sorted((p / "shards").glob("*_results.json"))
+        if finished:
+            for f in finished:
+                d = json.loads(f.read_text())
+                payload["results"].extend(d.get("results", []))
+                payload["config"] = payload["config"] or d.get("config", {})
+        else:
+            for f in sorted((p / "shards").glob("*.partial.jsonl")):
+                for line in f.read_text().splitlines():
+                    if line.strip():
+                        payload["results"].append(json.loads(line))
+        if not payload["config"]:
+            # the shard spec carries the run config even before any result lands
+            spec = sorted((p / "shards").glob("shard_*.json"))
+            for s in spec:
+                if s.name.endswith("_results.json"):
+                    continue
+                payload["config"] = json.loads(s.read_text()).get("config", {})
+                break
+        src = f"{path} ({len(payload['results'])} episode(s)"
+        src += ", PARTIAL run)" if not finished else ")"
+        print(f"loaded {src}")
+    else:
+        with open(path) as fh:
+            payload = json.load(fh)
     records = [r for r in payload.get("results", []) if r.get("status") == "evaluated"]
     config = payload.get("config", {})
     with_traces = [r for r in records if (r.get("stop") or {}).get("trace")]
@@ -87,6 +123,27 @@ def spl_at(record, step: int, success: bool) -> Optional[float]:
     return shortest / max(shortest, float(taken)) if max(shortest, float(taken)) > 0 else 0.0
 
 
+def distance_when_asked(record, step: int):
+    """The distance the classifier was LOOKING AT when it produced score `step`.
+
+    `stop.trace[i]` is sampled before chunk `i` executes; `goal_distance.trace[i]` is
+    recorded AFTER it. So the two are offset by one chunk, and pairing them index-to-index
+    credits (or blames) the head for `gap` ticks of motion it had not seen when it decided
+    -- measured on this run, worth +8 points of apparent success at threshold 0.98.
+
+    `runner.py` already gets this right for the live gate: `--stop-requires-oracle`
+    checks `distance_when_asked`, not the post-chunk value. The sweep must use the same
+    quantity or an offline threshold sweep and the live run disagree about the same head.
+    """
+    distances = (record.get("goal_distance") or {}).get("trace") or []
+    if step == 0:
+        d = record.get("geodesic_start_m")
+        return None if d is None else float(d)
+    if step - 1 >= len(distances) or distances[step - 1] is None:
+        return None
+    return float(distances[step - 1])
+
+
 def evaluate(record, threshold: float, temperature: Optional[float],
              success_distance: float):
     """-> (outcome, step, distance, spl). Outcome: success|fail|never|censored."""
@@ -95,7 +152,6 @@ def evaluate(record, threshold: float, temperature: Optional[float],
         row[0] if temperature is None else rescale(row[1] if len(row) > 1 else None, temperature)
         for row in trace
     ]
-    distances = (record.get("goal_distance") or {}).get("trace") or []
     step = first_crossing(probs, threshold)
     if step is None:
         # Nothing fired inside what we can see. If the recorded episode was cut
@@ -104,9 +160,14 @@ def evaluate(record, threshold: float, temperature: Optional[float],
         if record.get("terminated") == "policy called stop":
             return "censored", None, None, None
         return "never", None, None, None
-    if step >= len(distances) or distances[step] is None:
+    # The distance the head was LOOKING AT, not the post-chunk one -- see
+    # distance_when_asked(). Index-to-index pairing flatters the head by a whole chunk
+    # of motion (+8 points at threshold 0.98 on the v8 ck1400 sample400 run) and
+    # disagrees with runner.py's own --stop-requires-oracle gate, which uses the
+    # observation-time value.
+    distance = distance_when_asked(record, step)
+    if distance is None:
         return "censored", step, None, None
-    distance = float(distances[step])
     success = distance < success_distance
     return ("success" if success else "fail"), step, distance, spl_at(record, step, success)
 
@@ -131,14 +192,15 @@ def ranking_report(traced, success_distance: float,
     for record in traced:
         distances = (record.get("goal_distance") or {}).get("trace") or []
         for i, row in enumerate(record["stop"]["trace"]):
-            if i >= len(distances) or distances[i] is None:
+            _d = distance_when_asked(record, i)
+            if _d is None:
                 continue
             score = row[0] if temperature is None else rescale(
                 row[1] if len(row) > 1 else None, temperature)
             if score is None:
                 continue
             scores.append(score)
-            labels.append(1.0 if float(distances[i]) < success_distance else 0.0)
+            labels.append(1.0 if _d < success_distance else 0.0)
     if not scores:
         return
     positives = int(sum(labels))

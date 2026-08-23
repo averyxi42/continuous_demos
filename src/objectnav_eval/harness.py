@@ -15,6 +15,7 @@ scene is built.)
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
@@ -109,7 +110,8 @@ def _build_runner(robot_sim, scene_id: str, config: Any, policy) -> EpisodeRunne
 
 
 def run_episodes(
-    episodes: Sequence[EvalEpisode], config: Any, server_script: str
+    episodes: Sequence[EvalEpisode], config: Any, server_script: str,
+    stream_path: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Evaluate every episode, reusing one simulator per scene.
 
@@ -129,6 +131,10 @@ def run_episodes(
     )
     policy = build_policy(config, server_script, str(log_path))
 
+    stream = None
+    if stream_path:
+        Path(stream_path).parent.mkdir(parents=True, exist_ok=True)
+        stream = open(stream_path, "a", buffering=1)
     results: List[Dict[str, Any]] = []
     screening = ScreeningLog()
     try:
@@ -167,11 +173,21 @@ def run_episodes(
                         runner = _build_runner(robot_sim, scene_id, config, policy)
                     record = runner.run(episode, verdict)
                     results.append(record)
+                    # Append as it lands, so a long run has an early read and a crashed
+                    # shard keeps everything it finished. The shard's *_results.json is
+                    # still written once at the end and stays the authoritative artifact;
+                    # this is the same property the RL eval path gets from
+                    # `probe_eval_report.write_episode_records`, which writes per batch.
+                    if stream is not None:
+                        stream.write(json.dumps(record, default=str) + "\n")
+                        stream.flush()
                     print(format_episode_line(record, config.shard_index), flush=True)
             finally:
                 robot_sim.sim.close()
     finally:
         policy.close()
+        if stream is not None:
+            stream.close()
     return results, screening.records
 
 

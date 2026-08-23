@@ -303,6 +303,14 @@ simulator involved, in `tests/test_action_chunking.py`
 
 ## Variable observation spacing (simulated inference latency)
 
+> **Superseded (2026-08-23).** Random observation spacing was a *proxy* for
+> varying inference latency. The delay is now modelled explicitly, as a
+> committed-action prefix on a fixed observation clock — see
+> `docs/LATENCY_MASKING.md` and `spatial_training/docs/RTC_TRAINING.md` — so
+> this proxy has no remaining motivation, and the corpora in use are
+> fixed-stride anyway. The section is kept for the record; do not cut a new
+> corpus with these modes for latency reasons.
+
 Real deployment doesn't query the policy on a metronome — inference latency
 varies, so the gap between one observation and the next varies too. Added
 `--obs-spacing-mode {fixed, uniform, poisson}` (plus `--obs-spacing-jitter`

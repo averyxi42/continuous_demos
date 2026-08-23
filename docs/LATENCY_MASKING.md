@@ -441,9 +441,22 @@ replayable `scripted` one.
 
 ## 9. Status, and what is deliberately not built
 
-**Near-term.** The schedule, a `fixed` delay source, the `d = 0` identity
-regression, and the `prefix` / `delay` arguments on the policy interface. No
-current backend reads them; nothing in `/Projects/spatial_training` changes.
+**Built (branch `rtc`, both repos, 2026-08-23).** The schedule lives in
+`objectnav_eval/schedule.py` (`ChunkScheduler` + `DelaySource`, `fixed` and
+`uniform`), in the *reciprocal* formalization written up in
+`spatial_training/docs/RTC_TRAINING.md` — commitment decided at observation
+time from the previous chunk's retained full tail, one `(gap, 3)` global
+setpoint block per interval, executed via `ChunkExecutor.execute_setpoints`.
+The runner routes through it under `--delay-source`; the prefix crosses the
+wire only when non-empty (a `d = 0` request is byte-identical to a pre-RTC
+one); the flow backend refuses a prefix on a checkpoint whose
+`fm_config.rtc_delay_max` is absent; every run records the per-step
+`(d_assumed, d_actual, tossed)` trace. The masking algorithm is the paper's
+*training-time* conditioning, implemented in `spatial_training`'s flow module
+(inference-time inpainting was deliberately not built — see RTC_TRAINING.md
+§8). The `d = 0` identity holds at the scheduler level by test
+(`tests/test_schedule.py`); the overrun path (injection via `--overrun-rate`)
+implements fallback A only.
 
 **Overrun handling is future-proofing.** `d_actual` is only ever exercised when
 deployment on a real machine is imminent, which is the eventual goal but not near.

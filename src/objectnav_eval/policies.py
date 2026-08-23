@@ -86,7 +86,14 @@ class Policy:
     def reset(self, goal: Optional[str]) -> None:  # pragma: no cover - interface
         raise NotImplementedError
 
-    def act(self, obs: Observation) -> ActionChunk:  # pragma: no cover
+    def act(self, obs: Observation,
+            prefix: Optional[np.ndarray] = None) -> ActionChunk:  # pragma: no cover
+        """`prefix` is the RTC commitment (`objectnav_eval.schedule`): the `(d, 3)`
+        commanded body-frame differentials the robot executes while this call runs;
+        `d = len(prefix)` IS the assumed delay. Empty/None outside a latency-masking
+        run. Image-blind controls ignore it (they are open-loop by definition); model
+        policies forward it, and the backend refuses it on a checkpoint that was not
+        trained to read one."""
         raise NotImplementedError
 
     def describe(self) -> str:
@@ -128,7 +135,8 @@ class ConstantChunkPolicy(Policy):
     def reset(self, goal: Optional[str]) -> None:
         pass
 
-    def act(self, obs: Observation) -> ActionChunk:
+    def act(self, obs: Observation,
+            prefix: Optional[np.ndarray] = None) -> ActionChunk:
         return ActionChunk(self._chunk.copy(), stats={"latency_s": 0.0})
 
     def describe(self) -> str:
@@ -155,11 +163,18 @@ class BridgedPolicy(Policy):
     def reset(self, goal: Optional[str]) -> None:
         self.bridge.reset(goal)
 
-    def act(self, obs: Observation) -> ActionChunk:
+    def act(self, obs: Observation,
+            prefix: Optional[np.ndarray] = None) -> ActionChunk:
         # The pose goes over the wire on every step, whatever the checkpoint is.
         # Deciding here would mean the simulator side knowing which checkpoints
         # inject pose, and it is three floats next to a full RGB frame.
-        reply = self.bridge.act(obs.rgb, pose=obs.pose, goal=obs.goal_pose)
+        # The prefix, by contrast, is passed ONLY when non-empty -- same idiom
+        # as the wire itself, so a bridge (or test fake) predating it is
+        # untouched by every non-RTC run and fails loudly on an RTC one.
+        kwargs = {}
+        if prefix is not None and len(prefix):
+            kwargs["prefix"] = prefix
+        reply = self.bridge.act(obs.rgb, pose=obs.pose, goal=obs.goal_pose, **kwargs)
         self._last_stats = reply["stats"]
         return ActionChunk(reply["chunk"], stop=reply["stop"], stats=reply["stats"])
 
@@ -185,10 +200,16 @@ class InProcessPolicy(Policy):
     def reset(self, goal: Optional[str]) -> None:
         self.backend.reset(goal)
 
-    def act(self, obs: Observation) -> ActionChunk:
+    def act(self, obs: Observation,
+            prefix: Optional[np.ndarray] = None) -> ActionChunk:
+        kwargs = {}
+        if prefix is not None and len(prefix):
+            # Only when non-empty, mirroring `serve`: a backend predating the
+            # prefix fails loudly rather than silently dropping the commitment.
+            kwargs["prefix"] = prefix
         chunk = self.backend.act(
             np.ascontiguousarray(obs.rgb, dtype=np.uint8), pose=obs.pose,
-            goal=obs.goal_pose,
+            goal=obs.goal_pose, **kwargs,
         )
         return ActionChunk(
             chunk, stop=self.backend.wants_stop(), stats=dict(self.backend.last_stats)

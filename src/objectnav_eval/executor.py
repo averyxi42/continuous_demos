@@ -252,7 +252,6 @@ class ChunkExecutor:
         ``oracle_success`` even though the oracle had already fired.
         """
         from continuous_demos.action_chunking import relative_to_pose
-        from continuous_demos.pid_pose_controller import track_trajectory
 
         poses = np.asarray(getattr(chunk, "poses", chunk), dtype=np.float64).reshape(-1, 3)
         gap = min(self.gap, len(poses))
@@ -261,8 +260,43 @@ class ChunkExecutor:
 
         anchor = np.asarray(self.robot_sim.get_2d_pose(), dtype=np.float64)
         setpoints = np.stack([relative_to_pose(anchor, poses[j]) for j in range(gap)])
+        return self.execute_setpoints(
+            setpoints, chunk_index, on_tick=on_tick, stop_when=stop_when,
+            chunk=chunk, anchor=anchor,
+        )
 
-        reached = np.zeros((gap, 3), dtype=np.float64)
+    def execute_setpoints(
+        self,
+        setpoints: np.ndarray,
+        chunk_index: int,
+        on_tick: Optional[Callable[[TickRecord], None]] = None,
+        stop_when: Optional[Callable[[TickRecord], bool]] = None,
+        chunk: Any = None,
+        anchor: Optional[np.ndarray] = None,
+    ) -> ChunkExecution:
+        """Track a block of GLOBAL setpoints, one control tick each.
+
+        The entry the RTC schedule uses (`objectnav_eval.schedule`): under
+        latency masking an interval mixes rows from two chunks with two anchors
+        -- the committed rows continue the previous chunk's plan and must NOT be
+        re-anchored on the live pose -- so the anchoring moves to the scheduler,
+        which computed each chunk's setpoints once from its own observation
+        pose. `execute` above is now exactly "anchor on the live pose, then
+        this", so the non-RTC path is unchanged in behaviour.
+
+        `anchor` is recorded on the ChunkExecution (it seeds the tick chain's
+        `previous_setpoint`, i.e. the finite-difference feedforward for tick 0)
+        and defaults to the live pose, which is what `execute` always used.
+        """
+        from continuous_demos.pid_pose_controller import track_trajectory
+
+        setpoints = np.asarray(setpoints, dtype=np.float64).reshape(-1, 3)
+        if not len(setpoints):
+            raise ValueError("empty setpoint block")
+        if anchor is None:
+            anchor = np.asarray(self.robot_sim.get_2d_pose(), dtype=np.float64)
+
+        reached = np.zeros((len(setpoints), 3), dtype=np.float64)
         ticks: List[TickRecord] = []
         stopped_early = False
         previous_setpoint = anchor

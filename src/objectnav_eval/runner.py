@@ -44,6 +44,7 @@ from objectnav_eval.executor import ChunkExecutor, TickRecord
 from objectnav_eval.navmesh import robot_position_3d
 from objectnav_eval.policies import ActionChunk, Observation, Policy
 from objectnav_eval.probes import GoalDistanceProbe, RolloutProbe, TrackingDiagnostic
+from objectnav_eval.schedule import ChunkScheduler, DelaySource
 from objectnav_eval.screening import ScreenResult
 from continuous_demos.viewport_overlay import draw_commanded_chunk
 from objectnav_eval.video import OverlayState, Recorder, annotate
@@ -90,6 +91,10 @@ class EpisodeRunner:
         self.tracking = next(
             (p for p in context.probes if isinstance(p, TrackingDiagnostic)), None
         )
+        # Episode counter for the delay stream's `seed + episode index` idiom --
+        # counted here (per worker, in run order) the same way the policy
+        # backends count their reseeds.
+        self._episodes_run = 0
 
     # ------------------------------------------------------------------
     def video_path(self, episode: EvalEpisode) -> Optional[Path]:
@@ -124,6 +129,20 @@ class EpisodeRunner:
         # of travel in credit.
         budget.reset(ctx.robot_sim.get_2d_pose())
         ctx.policy.reset(episode.object_category)
+        # Latency masking (RTC). None on the default path -- `--delay-source none`
+        # constructs nothing and every line below that mentions the scheduler
+        # short-circuits, so the historical harness is untouched, not merely
+        # equivalent.
+        scheduler: Optional[ChunkScheduler] = None
+        if getattr(config, "delay_source", "none") != "none":
+            scheduler = ChunkScheduler(
+                config.gap,
+                DelaySource(config.delay_source, delay=config.delay,
+                            delay_max=config.delay_max, seed=config.delay_seed),
+                overrun_rate=config.overrun_rate, seed=config.delay_seed,
+            )
+            scheduler.reset(self._episodes_run)
+        self._episodes_run += 1
         for probe in ctx.probes:
             probe.reset(episode)
         goal_probe = GoalDistanceProbe()
@@ -306,7 +325,15 @@ class EpisodeRunner:
                                distance=distance_when_asked,
                                sim_time=observation.sim_time,
                                goal_pose=goal_pose)
-                chunk = ctx.policy.act(observation)
+                if scheduler is None:
+                    chunk = ctx.policy.act(observation)
+                else:
+                    # observe() draws this decision's d and hands back the
+                    # commitment's differentials; they cross to the policy WITH
+                    # the request (the prefix length IS the delay, and it must
+                    # be fixed before inference starts).
+                    rtc_prefix, _ = scheduler.observe(observation.pose)
+                    chunk = ctx.policy.act(observation, prefix=rtc_prefix)
                 # Held for the overlay only, and only when it is switched on: the frames
                 # drawn after this point belong to the chunk emitted here.
                 if config.record_video and config.overlay_chunk:
@@ -340,9 +367,25 @@ class EpisodeRunner:
                 # enough, not at the end of whatever chunk that tick fell in.
                 # `on_tick` runs first and sets `first_reach_step`, so the
                 # arriving tick is the one that stops it.
-                execution = ctx.executor.execute(
-                    chunk, step, on_tick=on_tick, stop_when=stop_when,
-                )
+                if scheduler is None:
+                    execution = ctx.executor.execute(
+                        chunk, step, on_tick=on_tick, stop_when=stop_when,
+                    )
+                    chunk_tossed = False
+                else:
+                    # accept() tiles the interval: the committed rows (already
+                    # global setpoints, continuing the previous chunk's own
+                    # plan) then the fresh span anchored at the observation
+                    # pose. One setpoint block, one execution, so the oracle,
+                    # the budget and every probe see exactly one chunk per
+                    # step, as always.
+                    plan = scheduler.accept(chunk.poses)
+                    execution = ctx.executor.execute_setpoints(
+                        plan.setpoints, step, on_tick=on_tick,
+                        stop_when=stop_when, chunk=chunk,
+                        anchor=observation.pose,
+                    )
+                    chunk_tossed = plan.tossed
                 for probe in ctx.probes:
                     probe.on_chunk(execution)
                 goal_probe.observe(distance)
@@ -358,7 +401,10 @@ class EpisodeRunner:
                         TERMINATED_TIME: "sim time limit",
                     }[cap_fired]
                     break
-                if chunk.stop:
+                if chunk.stop and not chunk_tossed:
+                    # A tossed chunk's stop goes with it: the observation it came
+                    # from is stale by definition (LATENCY_MASKING.md section 8,
+                    # the open question, resolved for consistency).
                     # Gated: the classifier only gets to end the episode where the
                     # oracle already agrees. Elsewhere its call is recorded as a
                     # false positive and the rollout carries on.
@@ -402,6 +448,18 @@ class EpisodeRunner:
             stop_suppressed=stop_suppressed, path_at_min=path_at_min,
             budget=budget,
         )
+        if scheduler is not None:
+            # What every latency-masking run must record (LATENCY_MASKING.md
+            # section 7): the realized per-step (d_assumed, d_actual, tossed)
+            # trace -- which is what turns an irreproducible run into a
+            # replayable one -- plus the overrun count. The fallback in force is
+            # implied: 'hold' is the only one built.
+            record["delay_source"] = config.delay_source
+            record["delay_trace"] = [
+                [t["d_assumed"], t["d_actual"], int(t["tossed"])]
+                for t in scheduler.trace
+            ]
+            record["overruns"] = int(sum(t["tossed"] for t in scheduler.trace))
         if frames is not None:
             frames.close(episode=episode, record=record,
                          success_distance=config.success_distance)

@@ -1407,6 +1407,11 @@ class FlowRolloutBackend(PolicyBackend):
         # Read back off the codec rather than from the argument: None means "keep the
         # checkpoint's own", and the log has to state the value that actually ran.
         self.num_inference_steps = int(self.policy.model.codec.num_inference_steps)
+        # Whether (and how far) this checkpoint was trained to read an RTC prefix --
+        # the gate `act` enforces. 0/absent = a pre-RTC checkpoint.
+        self.rtc_delay_max = int(
+            getattr(getattr(self.policy.model, "fm_cfg", None), "rtc_delay_max", 0) or 0
+        )
         # Both read the checkpoint and are inert on one that declares neither.
         self._pose = _PoseFeed(
             self.policy, _PoseCorruption(pose_mirror, pose_rotate_deg),
@@ -1447,14 +1452,35 @@ class FlowRolloutBackend(PolicyBackend):
         self._context.on_episode_reset(goal_text)
 
     def act(self, rgb: np.ndarray, pose: Optional[Sequence[float]] = None,
-            goal: Optional[Sequence[float]] = None) -> np.ndarray:
+            goal: Optional[Sequence[float]] = None,
+            prefix: Optional[np.ndarray] = None) -> np.ndarray:
         from PIL import Image
 
+        # The RTC commitment, validated BEFORE any side effect. Refused, not
+        # ignored, on a checkpoint that was not trained to read one:
+        # conditioning is a per-tick-time input the velocity field has only
+        # seen if fm_config.rtc_delay_max > 0, and a model fed an input it
+        # cannot read produces plausible wrong chunks.
+        has_prefix = prefix is not None and len(prefix)
+        if has_prefix:
+            if not self.rtc_delay_max:
+                raise ValueError(
+                    "prefix conditioning requested but this checkpoint was not "
+                    "trained with it (fm_config.rtc_delay_max is 0/absent); "
+                    "re-run without a delay source or fine-tune with "
+                    "--rtc-delay-max first"
+                )
+            if len(prefix) > self.rtc_delay_max:
+                raise ValueError(
+                    f"prefix of {len(prefix)} rows exceeds the checkpoint's "
+                    f"trained delay ceiling rtc_delay_max={self.rtc_delay_max}"
+                )
         # No-op unless --policy-memory-seconds was passed; see _PeriodicContextReset.
         self._context.before_act(self.policy)
-        chunk = self.policy.step(
-            Image.fromarray(rgb), **self._pose.step_kwargs(self.policy, pose, goal)
-        )
+        kwargs = self._pose.step_kwargs(self.policy, pose, goal)
+        if has_prefix:
+            kwargs["prefix"] = np.asarray(prefix, dtype=np.float64)
+        chunk = self.policy.step(Image.fromarray(rgb), **kwargs)
         return np.asarray(chunk.numpy(), dtype=np.float32)
 
     @property
@@ -1506,7 +1532,7 @@ class FlowRolloutBackend(PolicyBackend):
             f"n_ticks={model.decoder.n_ticks} {memory}]\n"
             f"  [latent {getattr(self.policy.model.codec, 'describe', lambda: '?')()}]\n"
             f"  [flow ODE euler_steps={getattr(self, 'num_inference_steps', None)} "
-            f"action_scales={scales}]\n"
+            f"action_scales={scales} rtc_delay_max={getattr(self, 'rtc_delay_max', 0)}]\n"
             f"  [flow field d_model={cfg.get('d_model')} n_layers={cfg.get('n_layers')} "
             f"n_heads={cfg.get('n_heads')} {arch}]"
             + (f"\n  [{pose.describe()}]" if pose is not None else "")
@@ -1550,9 +1576,18 @@ def serve(socket_path: str, backend: PolicyBackend) -> None:
                 # both. `.get` rather than `[...]`, so a sim side predating pose
                 # still talks to a server that has it -- the backend raises with
                 # a real explanation if its checkpoint actually needed one.
+                act_kwargs = {}
+                prefix = message.get("prefix")
+                if prefix:
+                    # Forwarded ONLY when present, so a backend predating the RTC
+                    # prefix fails with a loud TypeError instead of silently
+                    # dropping the commitment (LATENCY_MASKING.md section 9: a
+                    # stub that does nothing is worse than absence).
+                    act_kwargs["prefix"] = np.asarray(prefix, dtype=np.float64)
                 chunk = np.asarray(
                     backend.act(rgb, pose=message.get("pose"),
-                                goal=message.get("goal")), dtype=np.float32
+                                goal=message.get("goal"), **act_kwargs),
+                    dtype=np.float32
                 )
                 conn.send(
                     {
@@ -1688,22 +1723,29 @@ class PolicyBridge:
         self._rpc({"cmd": CMD_RESET, "goal_text": goal_text})
 
     def act(self, rgb: np.ndarray, pose: Optional[Sequence[float]] = None,
-            goal: Optional[Sequence[float]] = None) -> Dict[str, Any]:
+            goal: Optional[Sequence[float]] = None,
+            prefix: Optional[np.ndarray] = None) -> Dict[str, Any]:
         rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
-        reply = self._rpc(
-            {
-                "cmd": CMD_ACT, "shape": rgb.shape, "dtype": "uint8", "data": rgb.tobytes(),
-                # Raw planar [X, Y, theta] straight from `get_2d_pose()`. Sent
-                # unconditionally and cheaply (three floats); what to do with it is
-                # the checkpoint's business, not the simulator's -- see _PoseFeed.
-                "pose": None if pose is None else [float(v) for v in pose],
-                # PointNav's point goal, in the same raw planar frame and sent the
-                # same way. Absent on an ObjectNav run, and `serve` reads it with
-                # `.get`, so a sim side predating it still talks to a server that
-                # has it.
-                "goal": None if goal is None else [float(v) for v in goal],
-            }
-        )
+        message = {
+            "cmd": CMD_ACT, "shape": rgb.shape, "dtype": "uint8", "data": rgb.tobytes(),
+            # Raw planar [X, Y, theta] straight from `get_2d_pose()`. Sent
+            # unconditionally and cheaply (three floats); what to do with it is
+            # the checkpoint's business, not the simulator's -- see _PoseFeed.
+            "pose": None if pose is None else [float(v) for v in pose],
+            # PointNav's point goal, in the same raw planar frame and sent the
+            # same way. Absent on an ObjectNav run, and `serve` reads it with
+            # `.get`, so a sim side predating it still talks to a server that
+            # has it.
+            "goal": None if goal is None else [float(v) for v in goal],
+        }
+        if prefix is not None and len(prefix):
+            # The RTC commitment (docs/LATENCY_MASKING.md): (d, 3) commanded
+            # body-frame differentials. Nested plain-float lists like `pose`,
+            # for the same cross-numpy unpickling reason -- and OMITTED when
+            # empty, so a d=0 request is byte-identical on the wire to one from
+            # before this field existed.
+            message["prefix"] = [[float(v) for v in row] for row in prefix]
+        reply = self._rpc(message)
         chunk = (
             np.frombuffer(reply["chunk"], dtype=np.float32)
             .reshape(reply["chunk_shape"])

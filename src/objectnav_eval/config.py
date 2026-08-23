@@ -67,6 +67,16 @@ class EvalConfig:
     budget_time_limit_s: float = DEFAULT_TIME_BACKSTOP_S
     gap: int = DEFAULT_GAP
     dt: float = DEFAULT_DT
+    # -- latency masking (RTC) ---------------------------------------------
+    # The schedule lives in objectnav_eval/schedule.py; the design in
+    # docs/LATENCY_MASKING.md. "none" (default) is the historical harness,
+    # bit for bit -- no scheduler is even constructed. `d` is always the
+    # ASSUMED delay, in control ticks; a measured latency is never the delay.
+    delay_source: str = "none"          # "none" | "fixed" | "uniform"
+    delay: int = 0                      # fixed source: d
+    delay_max: int = 0                  # uniform source: d ~ U[0, delay_max]
+    delay_seed: int = 0                 # separate stream: delay_seed + episode index
+    overrun_rate: float = 0.0           # injected chunk-toss probability per decision
     success_distance: float = 1.0
     distance_to: str = "VIEW_POINTS"
     evaluate_every: int = 1
@@ -310,6 +320,21 @@ class EvalConfig:
             )
         if self.auto_stop_delay < 0:
             raise ValueError(f"--auto-stop-delay must be >= 0, got {self.auto_stop_delay}")
+        if self.delay_source not in ("none", "fixed", "uniform"):
+            raise ValueError(
+                f"--delay-source must be none, fixed or uniform, got "
+                f"{self.delay_source!r}"
+            )
+        if self.delay_source == "none":
+            if self.delay or self.delay_max or self.overrun_rate:
+                raise ValueError(
+                    "--delay/--delay-max/--overrun-rate without --delay-source: the "
+                    "schedule is off and these would silently do nothing"
+                )
+        if self.delay < 0 or self.delay_max < 0:
+            raise ValueError("--delay and --delay-max must be >= 0")
+        if not 0.0 <= self.overrun_rate <= 1.0:
+            raise ValueError(f"--overrun-rate must be in [0, 1], got {self.overrun_rate}")
         if self.episode_budget not in BUDGET_MODES:
             raise ValueError(
                 f"--episode-budget must be one of {list(BUDGET_MODES)}, "
@@ -487,6 +512,33 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
                      help="control ticks executed per chunk, = the training observation "
                           "stride (5 ticks at 20 Hz = 4 Hz observations)")
     run.add_argument("--dt", type=float, default=DEFAULT_DT, help="control tick, seconds")
+    run.add_argument("--delay-source", default="none",
+                     choices=["none", "fixed", "uniform"],
+                     help="latency masking (RTC, docs/LATENCY_MASKING.md): where the "
+                          "ASSUMED inference delay d comes from. 'none' (default) is "
+                          "the historical harness exactly. 'fixed' uses --delay every "
+                          "decision -- the sweep that produces the figure. 'uniform' "
+                          "draws d ~ U[0, --delay-max] per decision from a stream "
+                          "seeded --delay-seed + episode index. Either way the first "
+                          "d ticks of each decision interval execute the previous "
+                          "chunk's committed rows and the policy is conditioned on "
+                          "them; requires a checkpoint fine-tuned with "
+                          "--rtc-delay-max (the backend refuses otherwise)")
+    run.add_argument("--delay", type=int, default=0,
+                     help="the fixed assumed delay, in control ticks (40 ms each at "
+                          "dt=0.04); must be <= H - gap, the chunk's budgeted headroom")
+    run.add_argument("--delay-max", type=int, default=0,
+                     help="upper bound for --delay-source uniform, in control ticks")
+    run.add_argument("--delay-seed", type=int, default=0,
+                     help="seed for the delay stream, SEPARATE from --policy-seed so "
+                          "changing the delay policy does not perturb the policy's "
+                          "own noise draws")
+    run.add_argument("--overrun-rate", type=float, default=0.0,
+                     help="probability per decision of INJECTING an overrun: the "
+                          "chunk is tossed, the robot holds its last commanded pose "
+                          "for the rest of the interval, and the next prefix is "
+                          "zeros (fallback A). Fault injection only -- never "
+                          "triggered by real latency")
     run.add_argument("--success-distance", type=float, default=1.0,
                      help="geodesic distance to a goal view point that counts as reaching it")
     run.add_argument("--distance-to", default="VIEW_POINTS", choices=["VIEW_POINTS", "POINT"])

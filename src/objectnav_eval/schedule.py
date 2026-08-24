@@ -84,20 +84,32 @@ class DelaySource:
     policy's own samples and no difference would be attributable.
     """
 
-    KINDS = ("fixed", "uniform")
+    KINDS = ("fixed", "uniform", "exp")
 
-    def __init__(self, kind: str, delay: int = 0, delay_max: int = 0, seed: int = 0):
+    def __init__(self, kind: str, delay: int = 0, delay_max: int = 0, seed: int = 0,
+                 base: float = 0.8):
         if kind not in self.KINDS:
             raise ValueError(f"delay source must be one of {self.KINDS}, got {kind!r}")
         if kind == "fixed" and delay < 0:
             raise ValueError(f"fixed delay must be >= 0, got {delay}")
-        if kind == "uniform" and delay_max < 0:
-            raise ValueError(f"uniform delay_max must be >= 0, got {delay_max}")
+        if kind in ("uniform", "exp") and delay_max < 0:
+            raise ValueError(f"{kind} delay_max must be >= 0, got {delay_max}")
+        if kind == "exp" and not 0.0 < base < 1.0:
+            raise ValueError(f"exp base must be in (0, 1), got {base}")
         self.kind = kind
         self.delay = int(delay)
         self.delay_max = int(delay_max)
+        self.base = float(base)
         self.seed = int(seed)
         self._rng = np.random.default_rng(self.seed)
+        # The geometric law RL rollouts default to, matching the RTC checkpoints'
+        # own training draw (spatial_training's `sample_prefix_len` with the same
+        # base): weights base**d over [0, delay_max], normalized once here.
+        if kind == "exp":
+            w = self.base ** np.arange(self.delay_max + 1, dtype=np.float64)
+            self._probs = w / w.sum()
+        else:
+            self._probs = None
 
     @property
     def max_delay(self) -> int:
@@ -111,6 +123,8 @@ class DelaySource:
     def draw(self) -> int:
         if self.kind == "fixed":
             return self.delay
+        if self.kind == "exp":
+            return int(self._rng.choice(self.delay_max + 1, p=self._probs))
         return int(self._rng.integers(0, self.delay_max + 1))
 
 
@@ -204,6 +218,17 @@ class ChunkScheduler:
             prefix = np.zeros((0, 3), dtype=np.float64)
         self._pending = {"d": d, "anchor": anchor, "committed": committed}
         return prefix, d
+
+    def pending_commitment(self) -> Optional[np.ndarray]:
+        """The committed setpoints of the CURRENT decision -- ``observe()``
+        called, ``accept()`` not yet. What an opportunistic executor may run
+        while the policy computes: these rows are exactly what ``accept()``
+        will place at ``plan.setpoints[:d]``, so executing them early changes
+        wall-clock and nothing else. ``None`` outside the observe->accept
+        window; a ``(0, 3)`` array at ``d = 0``."""
+        if self._pending is None:
+            return None
+        return self._pending["committed"]
 
     def accept(self, chunk_poses: np.ndarray, d_actual: int = 0) -> IntervalPlan:
         """Called when the chunk arrives. Returns the interval's

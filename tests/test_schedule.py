@@ -228,3 +228,31 @@ def test_delay_draws_are_a_separate_reproducible_stream():
     assert [a.draw() for _ in range(20)] == [b.draw() for _ in range(20)]
     b.reset(3)
     assert [a.draw() for _ in range(20)] != [b.draw() for _ in range(20)]
+
+
+def test_exp_delay_source_matches_the_training_law():
+    """base**d weights over [0, delay_max] -- the geometric law the RTC checkpoints
+    trained under; RL rollouts default to it so conditioned behavior gets gradient
+    over the distribution it will see."""
+    src = DelaySource("exp", delay_max=10, base=0.8, seed=9)
+    src.reset(0)
+    draws = np.array([src.draw() for _ in range(4000)])
+    assert draws.min() >= 0 and draws.max() <= 10
+    counts = np.bincount(draws, minlength=11).astype(float)
+    assert bool((counts[:-1] >= counts[1:] * 0.8).all()), "must decay ~geometrically"
+    assert abs(draws.mean() - 3.07) < 0.35   # E[d] ~ 3.07 at base 0.8, d_max 10
+    assert src.max_delay == 10
+    with pytest.raises(ValueError, match="base"):
+        DelaySource("exp", delay_max=10, base=1.0)
+
+
+def test_pending_commitment_is_exactly_the_plan_prefix():
+    sched = make("fixed", delay=4)
+    sched.reset(0)
+    sched.observe(np.zeros(3))
+    sched.accept(arc_chunk())
+    sched.observe(np.array([1.0, 2.0, 0.3]))
+    pending = sched.pending_commitment()
+    plan = sched.accept(arc_chunk())
+    assert pending is not None and np.array_equal(pending, plan.setpoints[:4])
+    assert sched.pending_commitment() is None

@@ -82,10 +82,21 @@ class TrackingDiagnostic(RolloutProbe):
     """Commanded vs achieved displacement, tracking lag, undershoot ratio."""
 
     name: str = "tracking"
-    #: Keep the per-tick series in the episode record. Off by default: a
-    #: 200-step episode is 1000 ticks, and the summary statistics answer the
-    #: question. Useful when chasing a specific episode.
-    keep_series: bool = False
+    #: Keep the per-tick series in the episode record. ON by default, for the
+    #: same reason `TrajectoryLog` is: it is nearly free and it is what lets an
+    #: unanticipated question be answered from a finished run instead of a
+    #: re-run. A 175-step episode is 1750 ticks; six rounded series is ~85 kB
+    #: against the ~700 kB of MP4 the same episode already writes.
+    #:
+    #: This defaulted to False until 2026-08-26 and it cost a real experiment:
+    #: testing a motion-based stop guard offline had to fall back on
+    #: differencing cumulative path length out of `stop.trace`, which gives
+    #: TRANSLATION ONLY -- so a robot turning in place to search was
+    #: indistinguishable from one that had arrived and settled, which is the
+    #: single most likely reason that guard measured as useless (speed-alone
+    #: AUC 0.547). The yaw series that would have answered it was being
+    #: collected in memory and then dropped on the floor.
+    keep_series: bool = True
 
     commanded: List[float] = field(default_factory=list)
     achieved: List[float] = field(default_factory=list)
@@ -189,6 +200,11 @@ class TrackingDiagnostic(RolloutProbe):
             out["commanded_series_m"] = [round(v, 4) for v in self.commanded]
             out["achieved_series_m"] = [round(v, 4) for v in self.achieved]
             out["lag_series_m"] = [round(v, 4) for v in self.lag]
+            # The yaw series were collected and then discarded, which is why the
+            # only rollout motion signal available offline was translation.
+            out["commanded_yaw_series_rad"] = [round(v, 5) for v in self.commanded_yaw]
+            out["achieved_yaw_series_rad"] = [round(v, 5) for v in self.achieved_yaw]
+            out["yaw_lag_series_rad"] = [round(v, 5) for v in self.yaw_lag]
         return out
 
 
@@ -781,7 +797,7 @@ class TrajectoryLog(RolloutProbe):
 
 
 def default_probes(
-    keep_series: bool = False, dt: float = 0.05, collect_contacts: bool = False,
+    keep_series: bool = True, dt: float = 0.05, collect_contacts: bool = False,
     log_trajectory: bool = True,
 ) -> List[RolloutProbe]:
     """The diagnostics every episode carries.

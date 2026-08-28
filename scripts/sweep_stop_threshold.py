@@ -144,6 +144,101 @@ def distance_when_asked(record, step: int):
     return float(distances[step - 1])
 
 
+def evaluate_sampled(record, temperature: Optional[float], success_distance: float,
+                     guarded: bool = False):
+    """Exact expectation over a stop policy that SAMPLES Bernoulli(p_t) each step.
+
+    This is the policy the first-passage loss actually optimises
+    (`state_probe.StopHead.success_probability`): stop at the first t where a
+    Bernoulli(p_t) draw comes up 1. So it is the deployment rule a first-passage
+    checkpoint should be scored under, and it is NOT what the harness runs -- the
+    probe path in `bridge._StopHeadControl.decided` thresholds and has no sampling
+    mode.
+
+    It needs no Monte Carlo and no seed. The stop time is a discrete hazard
+    process, so P(stop at t) = S_t * p_t with S_t = prod_{i<t} (1 - p_i), and every
+    expectation is a finite sum over the recorded trace -- the same closed form the
+    training loss uses, evaluated on rollout scores instead of teacher-forced ones.
+
+    This is exact for the same reason the threshold sweep is: the policy never sees
+    the stop decision, so the trajectory up to step t is what it was regardless of
+    when a stop would have fired.
+
+    ``guarded`` reproduces ``--stop-requires-oracle``: the hazard is zeroed on any
+    step where the agent is not actually within ``success_distance``, so a false
+    positive costs nothing instead of ending the episode.
+
+    -> (p_success, e_spl, p_no_stop, censored, e_step)
+      p_no_stop  probability the sampled policy never fires inside the trace. For an
+                 episode that ran to the step cap this is a real outcome (it failed to
+                 declare). For one the recorded head cut short it is CENSORED -- the
+                 trajectory past that step never happened -- hence ``censored``.
+    """
+    trace = record["stop"]["trace"]
+    probs = [
+        row[0] if temperature is None else rescale(row[1] if len(row) > 1 else None, temperature)
+        for row in trace
+    ]
+    surv = 1.0
+    p_succ = 0.0
+    e_spl = 0.0
+    e_step = 0.0
+    spl_known = True
+    for step, prob in enumerate(probs):
+        if prob is None:
+            continue
+        distance = distance_when_asked(record, step)
+        hit = distance is not None and distance < success_distance
+        hazard = float(prob) if (hit or not guarded) else 0.0
+        if hazard <= 0.0:
+            continue
+        mass = surv * hazard
+        e_step += mass * step
+        if hit:
+            p_succ += mass
+            spl = spl_at(record, step, True)
+            if spl is None:
+                spl_known = False
+            else:
+                e_spl += mass * spl
+        surv *= 1.0 - hazard
+    censored = record.get("terminated") == "policy called stop"
+    fired = 1.0 - surv
+    return (p_succ, e_spl if spl_known else None, surv, censored,
+            (e_step / fired if fired > 0 else None))
+
+
+def sampled_report(traced, success_distance: float, temperature: Optional[float]):
+    """The sampled-stop policy's success rate, head-only and oracle-guarded."""
+    print(f"\nSAMPLED stop policy (Bernoulli(p_t) each step) -- the rule the "
+          f"first-passage loss optimises")
+    print(f"{'variant':>14} {'success':>8} {'spl':>7} {'no stop':>8} {'censored':>9} "
+          f"{'mean step':>10}")
+    out = {}
+    for name, guarded in (("head only", False), ("oracle-guard", True)):
+        rows = [evaluate_sampled(r, temperature, success_distance, guarded) for r in traced]
+        n = len(traced)
+        succ = sum(r[0] for r in rows) / n
+        spls = [r[1] for r in rows]
+        spl = (sum(x for x in spls if x is not None) / n
+               if all(x is not None for x in spls) else None)
+        no_stop = sum(r[2] for r in rows if not r[3]) / n
+        cens = sum(r[2] for r in rows if r[3]) / n
+        steps = [(r[4], 1.0 - r[2]) for r in rows if r[4] is not None]
+        mean_step = (sum(s * w for s, w in steps) / sum(w for _, w in steps)
+                     if steps else None)
+        print(f"{name:>14} {succ:>8.3f} "
+              f"{(f'{spl:.3f}' if spl is not None else '-'):>7} "
+              f"{no_stop:>8.3f} {cens:>9.2e} "
+              f"{(f'{mean_step:.1f}' if mean_step is not None else '-'):>10}")
+        out[name] = succ
+    print("'success' is the probability the sampled policy ends the episode within "
+          "success_distance,\naveraged over episodes -- an exact expectation, not a draw. "
+          "'censored' is the mass that\nwould have fired past the step where the recorded "
+          "head cut the episode short; it bounds the\nerror in the two rates above.")
+    return out
+
+
 def evaluate(record, threshold: float, temperature: Optional[float],
              success_distance: float):
     """-> (outcome, step, distance, spl). Outcome: success|fail|never|censored."""
@@ -226,6 +321,11 @@ def main():
     p.add_argument("--temperature", type=float, default=None,
                    help="recompute probabilities from the saved logits under this "
                         "temperature instead of the one the run used")
+    p.add_argument("--inference", choices=("threshold", "sample", "both"),
+                   default="both",
+                   help="'threshold' sweeps a fixed operating point; 'sample' scores the "
+                        "Bernoulli(p_t) stop policy the first-passage loss optimises; "
+                        "'both' (default) prints both")
     p.add_argument("--thresholds", default=None,
                    help="comma-separated; default is a decade sweep plus 0.5")
     args = p.parse_args()
@@ -257,6 +357,11 @@ def main():
           f"p99 {pct(0.99):.4f}  max {every[-1]:.4f}")
 
     ranking_report(traced, success_distance, args.temperature)
+
+    if args.inference in ("sample", "both"):
+        sampled_report(traced, success_distance, args.temperature)
+    if args.inference == "sample":
+        return
 
     thresholds = (
         [float(t) for t in args.thresholds.split(",")] if args.thresholds

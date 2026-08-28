@@ -246,7 +246,7 @@ class EvalConfig:
     # disagree with the weights. See bridge._PoseFeed.
 
     # -- diagnostics --------------------------------------------------------
-    keep_tracking_series: bool = False
+    keep_tracking_series: bool = True
     # The motion-taxonomy and coherence probes are unconditional: they are a few
     # floating-point operations on ticks the executor already emits. The
     # collision probe is the one that costs *simulator* time -- it samples the
@@ -735,9 +735,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
                            "radians")
 
     diag = parser.add_argument_group("diagnostics")
-    diag.add_argument("--keep-tracking-series", action="store_true",
-                      help="store the per-tick commanded/achieved/lag series in each "
-                           "episode record (large; the summary statistics usually suffice)")
+    diag.add_argument("--no-tracking-series", dest="keep_tracking_series",
+                      action="store_false",
+                      help="drop the per-tick commanded/achieved/lag series (translation "
+                           "AND yaw) from each episode record. They cost ~85 kB per "
+                           "episode against the ~700 kB of MP4 it already writes, and "
+                           "they are the only per-tick motion signal a later analysis "
+                           "has -- differencing cumulative path length gives translation "
+                           "only. On by default; see TrackingDiagnostic.keep_series")
+    diag.add_argument("--keep-tracking-series", dest="keep_tracking_series",
+                      action="store_true",
+                      help=argparse.SUPPRESS)   # now the default; accepted so old "
+                                                # command lines keep working
     diag.add_argument("--no-trajectory-log", dest="log_trajectory",
                       action="store_false",
                       help="drop the per-tick pose and per-step action-chunk series "

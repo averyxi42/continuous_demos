@@ -40,10 +40,33 @@ cd /Projects/habitat_physical_nav
   --max-steps <CAP> --dt 0.04 --gap <GAP> \
   --success-distance 1.0 --distance-to VIEW_POINTS \
   --seed 0 --navmesh dataset --fresh-sim-per-episode \
+  --no-pose-injection \
   --auto-stop --auto-stop-delay <DELAY> \
   --pid-preset baseline --keep-tracking-series      # video records by DEFAULT;
                                                    # --no-record-video to skip it
 ```
+
+**`--no-pose-injection` is part of the command, not an option.** ObjectNav in this
+project is the NOPOSE format: the SFT `objectnav_nopose` corpus carries no pose, and the
+RL conversation templates reproduce it byte for byte. A checkpoint can still *declare* a
+pose spec -- v3 and everything warm-started from it do, because their mixtures include
+pose-bearing PointNav -- and the bridge will then inject pose unless told not to. So
+omitting this flag silently evaluates an ObjectNav policy under a condition it was never
+trained for, and the run completes normally with a lower number.
+
+This invalidated the 2026-08-15 RL rows below, whose command was assembled from this
+block back when it did not carry the flag.
+
+**A correction, so this note is not over-read.** A 2026-08-24 v8 stop-head run was also
+missing the flag, and I initially attributed its 8-point oracle deficit against the anchor
+to that. That attribution was WRONG. A paired ablation on one fixed checkpoint (v8
+ck1800, pose on vs off, everything else identical) found pose injection makes **no
+difference to navigation**: +/-1.3 points, p ~ 0.74, at both the 70 s and 140 s budgets.
+The deficit was real in both conditions. Run with the flag because it is the matched
+condition for a NOPOSE-format policy -- not because omitting it is what moves oracle
+success, which on the evidence it does not. **Diff your flags against the run script that produced the
+number you are comparing to** (`dump/eval_system/run_sample400_pair.sh` for the anchor),
+not against this template alone.
 
 The simulator (`vln`, habitat_sim) and the model (`longnav_vlm`, transformers +
 flash-attn) **cannot share a Python environment** -- their dependency sets conflict.

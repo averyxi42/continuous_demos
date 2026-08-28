@@ -46,6 +46,10 @@ from objectnav_eval.policies import ActionChunk, Observation, Policy
 from objectnav_eval.probes import GoalDistanceProbe, RolloutProbe, TrackingDiagnostic
 from objectnav_eval.screening import ScreenResult
 from continuous_demos.viewport_overlay import draw_commanded_chunk
+
+#: One colour per mode rank, in p(c|h) order. Deliberately not cycled.
+MODE_COLORS = ((90, 160, 255), (255, 90, 90), (90, 220, 140),
+               (255, 190, 60), (200, 130, 255), (80, 220, 230))
 from objectnav_eval.video import OverlayState, Recorder, annotate
 
 # Metrics lifted out of the task and reported per episode. Adding a measure to
@@ -311,6 +315,10 @@ class EpisodeRunner:
                 # drawn after this point belong to the chunk emitted here.
                 if config.record_video and config.overlay_chunk:
                     self._last_chunk = (observation.pose, chunk)
+                    # Same lifetime as the chunk: the frames drawn after this point
+                    # belong to the decision made here, alternatives included.
+                    self._last_modes = chunk.stats.get("mode_chunks")
+                    self._last_mode_probs = chunk.stats.get("mode_probs")
                 latencies.append(float(chunk.stats.get("latency_s", float("nan"))))
                 if chunk.stats.get("stop_prob") is not None:
                     if stop_trace is None:
@@ -426,7 +434,19 @@ class EpisodeRunner:
         if last is None:
             return rgb
         anchor, chunk = last
-        return draw_commanded_chunk(rgb, ctx.robot_sim, anchor, chunk,
+        out = rgb
+        # Alternatives FIRST, so the chunk actually executed is drawn on top of them and
+        # stays legible where they overlap. Colour is by rank in p(c|h); more modes than
+        # colours simply are not drawn, since an ambiguous colour is worse than a missing
+        # line. `draw_commanded_chunk` is total, so a malformed mode draws nothing.
+        modes = getattr(self, "_last_modes", None)
+        if modes and int(getattr(config, "overlay_modes", 0)) > 0:
+            for i, mode in enumerate(modes[: int(config.overlay_modes)][: len(MODE_COLORS)]):
+                out = draw_commanded_chunk(out, ctx.robot_sim, anchor,
+                                           np.asarray(mode, dtype=np.float64),
+                                           sensor_uuid=config.sensor_uuid,
+                                           color=MODE_COLORS[i], thickness=2)
+        return draw_commanded_chunk(out, ctx.robot_sim, anchor, chunk,
                                     sensor_uuid=config.sensor_uuid)
 
     def _euclidean_to_goal(self, episode: EvalEpisode) -> float:

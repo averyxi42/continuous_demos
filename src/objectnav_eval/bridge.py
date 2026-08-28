@@ -1234,6 +1234,17 @@ class ARRolloutBackend(PolicyBackend):
         context = getattr(self, "_context", None)
         if context is not None and context.every:
             stats["context_resets"] = context.resets
+        # The alternative code modes, when a code-conditioned checkpoint decoded them.
+        # Carried on the EXISTING per-step stats channel rather than a new wire field:
+        # it already crosses the boundary and is already `_wire_safe`d.
+        codec = getattr(getattr(self.policy, "model", None), "normalizer", None)
+        modes = getattr(codec, "last_mode_chunks", None)
+        if modes is not None:
+            stats["mode_chunks"] = np.asarray(modes, dtype=np.float32).tolist()
+            stats["mode_codes"] = np.asarray(codec.last_mode_codes).tolist()
+            stats["mode_probs"] = np.asarray(codec.last_mode_probs,
+                                             dtype=np.float32).tolist()
+            codec.last_mode_chunks = None
         return stats
 
     def wants_stop(self) -> bool:
@@ -1357,6 +1368,7 @@ class FlowRolloutBackend(PolicyBackend):
         latent_mode: str = "mean",
         pin_flow_noise: Optional[int] = None,
         latent_seed: Optional[int] = None,
+        overlay_modes: int = 0,
     ):
         # Checked before the imports, as on the AR backend: a bad decode rule should fail
         # the same way in any interpreter, not only in one that can load the checkpoint.
@@ -1407,6 +1419,12 @@ class FlowRolloutBackend(PolicyBackend):
         # Read back off the codec rather than from the argument: None means "keep the
         # checkpoint's own", and the log has to state the value that actually ran.
         self.num_inference_steps = int(self.policy.model.codec.num_inference_steps)
+        # Ask the code slot for its top-K alternatives, when the run wants them drawn.
+        # Off (0) is the default and costs nothing: the extra modes are never decoded.
+        # Silently ignored by a checkpoint with no code slot, which is the right
+        # behaviour -- an eval flag should not make an older checkpoint unloadable.
+        if int(overlay_modes or 0) > 0:
+            self.policy.model.codec.code_modes_k = int(overlay_modes)
         # Both read the checkpoint and are inert on one that declares neither.
         self._pose = _PoseFeed(
             self.policy, _PoseCorruption(pose_mirror, pose_rotate_deg),

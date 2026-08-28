@@ -254,6 +254,10 @@ def build_policy(config: Any, server_script: str, log_path: Optional[str] = None
         backend_args["sys_path"] = config.policy_sys_path
     if config.policy_decode is not None:
         backend_args["decode"] = config.policy_decode
+    # The SERVER path is the one that matters for a code-conditioned run: the harness
+    # holds habitat and the model lives behind policy_server in the other conda env.
+    if int(getattr(config, "overlay_modes", 0) or 0) > 0:
+        backend_args["overlay_modes"] = int(config.overlay_modes)
     if getattr(config, "policy_inference_steps", None) is not None:
         backend_args["num_inference_steps"] = config.policy_inference_steps
     if config.policy_seed is not None:
@@ -285,6 +289,9 @@ def build_policy(config: Any, server_script: str, log_path: Optional[str] = None
         in_process_kwargs["seed"] = config.policy_seed
     if config.context_reset_every is not None:
         in_process_kwargs["context_reset_every"] = config.context_reset_every
+    # Only passed when asked for, so backends that do not accept it are unaffected.
+    if int(getattr(config, "overlay_modes", 0) or 0) > 0:
+        in_process_kwargs["overlay_modes"] = int(config.overlay_modes)
     in_process_kwargs.update(_stop_head_args(config))
     backend = build_backend(config.policy_backend, **in_process_kwargs)
     return InProcessPolicy(backend)

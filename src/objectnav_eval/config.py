@@ -119,6 +119,9 @@ class EvalConfig:
     #: and gates nothing: it shows what the model ASKED for next to where the robot went,
     #: which separates "the policy is aimed at a wall" from "the controller is stuck".
     overlay_chunk: bool = False
+    #: Draw the policy's top-K alternative code modes beside the executed
+    #: chunk. Needs a code-conditioned checkpoint; 0 decodes nothing.
+    overlay_modes: int = 0
     #: Directory to write the RAW sensor observation and its per-step labels to, one
     #: JPEG per policy step plus one JSON per episode. None (default) writes nothing.
     #:
@@ -735,6 +738,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
                            "radians")
 
     diag = parser.add_argument_group("diagnostics")
+    diag.add_argument("--overlay-modes", type=int, default=0, metavar="K",
+                      help="draw the policy's top-K alternative code modes into the "
+                           "video, one colour each, beside the chunk it actually "
+                           "executed. Requires a code-conditioned checkpoint (the code "
+                           "slot decodes them inside denormalize) and --overlay-chunk. "
+                           "0 = off, and off costs nothing: the extra modes are not "
+                           "decoded at all.")
     diag.add_argument("--no-tracking-series", dest="keep_tracking_series",
                       action="store_false",
                       help="drop the per-tick commanded/achieved/lag series (translation "
